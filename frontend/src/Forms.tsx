@@ -1,3 +1,4 @@
+import {SHAPES,shapeById} from './shapes';
 import {type FormEvent} from 'react';
 import {num,record,rows,saveLocal,str,useAction,useDraft,type Row,type Session} from './api';
 import {Feedback,Heading,type Navigate} from './ui';
@@ -25,7 +26,7 @@ export function NewTask({session,navigate}:{session:Session|null;navigate:Naviga
       :<><label>Title<input required maxLength={300} value={draft.title} onChange={e=>field('title',e.target.value)} placeholder="Add CSV export to reports"/></label>
         <label>Repository<input required value={draft.repo} onChange={e=>field('repo',e.target.value)} placeholder="owner/repository or a local repository path"/></label>
         <label>Requirements and acceptance criteria<textarea required rows={10} maxLength={30000} value={draft.body} onChange={e=>field('body',e.target.value)} placeholder="What should users be able to do? How should the team verify it?"/></label></>}
-      <div className="form-grid"><label>Task allowance (USD)<input required type="number" min="0.5" max="500" step="0.5" value={draft.budget} onChange={e=>field('budget',e.target.value)}/></label><label>Workflow<select value={draft.mode} onChange={e=>field('mode',e.target.value)}><option value="swarm">Swarm (5 roles)</option><option value="reviewed">One developer + test/review</option><option value="single">Single agent (baseline)</option><option value="auto">Auto (pick by task size)</option><option value="ralph">Ralph loop (one agent, fresh passes)</option></select></label>
+      <div className="form-grid"><label>Task allowance (USD)<input required type="number" min="0.5" max="500" step="0.5" value={draft.budget} onChange={e=>field('budget',e.target.value)}/></label><label>Team<select value={draft.mode} onChange={e=>field('mode',e.target.value)}>{SHAPES.map(s=><option key={s.id} value={s.id}>{s.label} ({s.cost})</option>)}</select><small className="muted">{shapeById(draft.mode)?.summary}</small></label>
         <label>Model team<select value={draft.team} onChange={e=>field('team',e.target.value)}><option value="">{session?.settings.team?`Default (${session.settings.team})`:'Default (configuration)'}</option>{teams.map(t=><option key={t.name} value={t.name}>{t.name}</option>)}</select></label></div>
       <details className="advanced"><summary>Advanced: repair cycles, time limit and auto-fix</summary><div className="form-grid">
         <label>Max repair cycles<input type="number" min="0" max="10" step="1" value={draft.max_cycles} onChange={e=>field('max_cycles',e.target.value)} placeholder="Configured default"/></label>

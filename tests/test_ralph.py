@@ -226,7 +226,7 @@ def test_a_project_can_switch_its_build_tasks_to_ralph_mode(tmp_path, cfg):
     assert project_workflow(store, "p1") == "team"
     r = actions.execute(str(uuid.uuid4()), "set_project_workflow", "p1", {"workflow": "ralph"})
     assert r["ok"] and "Ralph" in r["message"] and project_workflow(store, "p1") == "ralph"
-    assert not actions.execute(str(uuid.uuid4()), "set_project_workflow", "p1", {"workflow": "solo"})["ok"]
+    assert not actions.execute(str(uuid.uuid4()), "set_project_workflow", "p1", {"workflow": "committee"})["ok"]
     actions.execute(str(uuid.uuid4()), "set_project_workflow", "p1", {"workflow": "team"})
     assert project_workflow(store, "p1") == "team"
 

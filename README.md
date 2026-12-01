@@ -394,6 +394,29 @@ Time spent waiting doesn't count against a run's time limit. `serial` restores o
 * After a restart the dashboard runs in the background (no terminal window). Its log is in
   `<workdir>/logs/dashboard-restart.log`; stop it with the `Stop-Process` one-liner or by restarting your PC.
 
+## Team shapes: who works on a task
+
+Pick a **team** for every task (New task form, `--mode` on the command line) and for a project's build
+tasks (Overview: **How build tasks run**). A shape decides who works and in what order; the model team
+(below) decides which models fill the roles, so any shape runs with any lineup. Tests, merges and
+publishing stay deterministic in every shape.
+
+| Team | How it works | Cost |
+|---|---|---|
+| Single agent | One agent does everything; no tester, reviewer or pull request | $ |
+| Solo | One developer; SwarmForge's test runs are its self-check, with repair rounds and a pull request | $ |
+| Reviewed | One developer plus an independent tester and reviewer | $$ |
+| Pair | A driver writes; a navigator (the reviewer's model) checks every few steps and can redirect it | $$ |
+| Test-first | The tester writes failing acceptance tests first; developers make them pass and may not change them (SwarmForge restores them) | $$ |
+| Swarm | A planner, parallel developers, a tester and a reviewer | $$$ |
+| Architect + builders | An architect writes the structure, interfaces and stubs (and ARCHITECTURE.md); builders fill them in | $$$ |
+| Red team | After a passing build, a breaker writes tests that attack it; failures become repairs (two rounds) | $$$ |
+| Tournament | 3-5 developers on different models solve it independently; tests and a judge pick the winner (results per model are saved) | $$$ |
+| Army | 12 developers on the cheapest developer model, up to 6 at once, on 10-30 small tasks | $$$$ |
+| Ralph loop | One agent in fresh passes from a plan it keeps (see below) | $ |
+| Ralph squad | 2-4 Ralph loops at once, each owning one part of the plan | $$$ |
+| Auto | Picks Reviewed or Swarm by task size | $-$$$ |
+
 ## Ralph mode: one agent, many fresh passes
 
 Pick **Ralph loop** as a task's workflow (or `swarmforge run ... --mode ralph`), or switch a whole

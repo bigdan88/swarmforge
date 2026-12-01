@@ -1,6 +1,7 @@
 """Command-line interface: `swarmforge <command>`."""
 from __future__ import annotations
 
+from .shapes import MODES as TEAM_MODES
 import argparse
 import asyncio
 import json
@@ -683,7 +684,7 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--retry-of", metavar="RUN",
                    help="retry with the original task allowance, including when starting code from scratch")
     r.add_argument("--sandbox-image", help="override the sandbox image for this run (must already be built)")
-    r.add_argument("--mode", choices=["swarm", "reviewed", "single", "auto", "ralph"], default="swarm")
+    r.add_argument("--mode", choices=list(TEAM_MODES), default="swarm")
     r.add_argument("--single", action="store_true", help="single-agent baseline mode")
     r.add_argument("--role", help="developer role for --single (default: first developer role)")
     r.add_argument("--max-cycles", type=int, help="override limits.max_repair_cycles")
@@ -857,7 +858,7 @@ def build_parser() -> argparse.ArgumentParser:
         else:
             x.add_argument("file", help="e.g. docs/SELF_IMPROVEMENT_BACKLOG.md")
         x.add_argument("--repo", required=True, help="local folder, owner/repo or GitHub URL")
-        x.add_argument("--mode", choices=["swarm", "reviewed", "single", "auto", "ralph"], default="swarm")
+        x.add_argument("--mode", choices=list(TEAM_MODES), default="swarm")
         x.add_argument("--budget", type=float, default=None)
         x.add_argument("--max-cycles", type=int, default=None)
         x.add_argument("--max-runtime-hours", type=float, default=None)

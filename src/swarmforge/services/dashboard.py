@@ -244,7 +244,7 @@ class DashboardActions:
             if args.get("spending_authorized") is not True:
                 raise ValueError("Explicit spending authorization is required")
             mode = args.get("mode", "swarm")
-            if mode not in ("swarm", "reviewed", "single", "auto", "ralph"):
+            if mode not in __import__("swarmforge.shapes", fromlist=["MODES"]).MODES:
                 raise ValueError("Unknown workflow")
             def whole(key, low, high):
                 value = args.get(key)
@@ -338,12 +338,13 @@ class DashboardActions:
             from ..runqueue import PROJECT_WORKFLOW_KEY
             if not Projects(store).get(target):
                 raise ValueError("Project not found")
+            from ..shapes import PROJECT_SHAPES, SHAPES
             workflow = args.get("workflow")
-            if workflow not in ("team", "ralph"):
-                raise ValueError("Choose team or ralph")
-            store.kv_set(PROJECT_WORKFLOW_KEY + target, workflow if workflow == "ralph" else None)
-            return {"project_id": target, "message": "Build tasks will run in Ralph mode: one agent, fresh passes, from their next start."
-                    if workflow == "ralph" else "Build tasks will run with the project's team again, from their next start."}
+            if workflow != "team" and workflow not in PROJECT_SHAPES:
+                raise ValueError("Choose team or one of: " + ", ".join(PROJECT_SHAPES))
+            store.kv_set(PROJECT_WORKFLOW_KEY + target, None if workflow == "team" else workflow)
+            return {"project_id": target, "message": "Build tasks will run with the project's approved team again, from their next start."
+                    if workflow == "team" else f"Build tasks will run as {SHAPES[workflow].label}, from their next start."}
         if operation == "explain_project":
             if self.config is None:
                 raise ValueError("Writing the explainer needs the model configuration")

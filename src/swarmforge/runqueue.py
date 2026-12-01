@@ -176,8 +176,10 @@ PROJECT_WORKFLOW_KEY = "project_workflow:"
 
 
 def project_workflow(store, project_id: str) -> str:
-    """How a project's build tasks run: "team" (the approved developers/validation) or "ralph"."""
-    return "ralph" if store.kv_get(PROJECT_WORKFLOW_KEY + project_id) == "ralph" else "team"
+    """How a project's build tasks run: "team" (the approved developers/validation) or a team shape."""
+    from .shapes import PROJECT_SHAPES
+    value = store.kv_get(PROJECT_WORKFLOW_KEY + project_id)
+    return value if value in PROJECT_SHAPES else "team"
 
 async def run_item(cfg: Config, store: Store, item: dict, *, echo=None, llm_transport=None,
                    sandbox=None) -> dict:
@@ -221,10 +223,14 @@ async def run_item(cfg: Config, store: Store, item: dict, *, echo=None, llm_tran
             item["mode"] = "reviewed" if developers == 1 else "swarm"
             # The owner can switch a project to Ralph mode (one agent, fresh passes) at any time;
             # it applies to build tasks from their next start. A requested review keeps its reviewer.
-            if project_workflow(store, p["id"]) == "ralph" and item.get("project_action") != "request_review":
-                item["mode"] = "ralph"
-                c.developer_roles = c.developer_roles[:1]
-                c.limits.max_concurrent_agents = 1
+            shape = project_workflow(store, p["id"])
+            if shape != "team" and item.get("project_action") != "request_review":
+                from .shapes import SHAPES
+                item["mode"] = shape
+                c.review.independent_agents = True if SHAPES[shape].base in ("reviewed", "swarm") else c.review.independent_agents
+                if SHAPES[shape].base in ("single", "reviewed", "ralph") and shape != "ralph-squad":
+                    c.developer_roles = c.developer_roles[:1]
+                    c.limits.max_concurrent_agents = 1
             store.queue_update(item["id"], mode=item["mode"])
         # One approved project owns publication; detached auto-fixes would escape its budget/lane.
         c.auto_merge.auto_fix = False

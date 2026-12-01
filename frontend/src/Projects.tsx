@@ -1,3 +1,4 @@
+import {SHAPES,shapeById} from './shapes';
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {collection,label,latestRequest,money,num,readLocal,record,rows,saveLocal,stamp,str,useGet,useAction,useDraft,type Row,type Session} from './api';
 import {ProjectForm} from './Forms';
@@ -176,13 +177,21 @@ export function ProjectQuestions({id,session,spec,question,onDone,busy=false}:{i
   </form>;
 }
 
-/** Team (the approved developers, tester and reviewer) or Ralph mode (one agent in fresh passes). */
+/** How the project's build tasks run: its approved team, or any team shape. */
 function ProjectWorkflow({id,workflow,session,onDone}:{id:string;workflow:string;session:Session|null;onDone:()=>void}){
-  const ralph=workflow==='ralph';
+  const [choice,setChoice]=useState(workflow);
+  useEffect(()=>setChoice(workflow),[workflow]);
+  const current=shapeById(workflow),picked=shapeById(choice);
   return <section className="workflow-choice" aria-label="How build tasks run">
-    <div><h3>How build tasks run: {ralph?'Ralph mode':'Team'}</h3>
-      <p className="muted">{ralph?'One developer agent works in short, fresh passes from a plan it keeps; SwarmForge runs the tests after every pass and throws away passes that break anything. Cheap and hard to stop, but no separate reviewer.'
-        :'The approved team: developers, an independent tester and a reviewer, with repair cycles.'} Changes apply from each task's next start.</p></div>
-    <ActionButton operation="set_project_workflow" target={id} args={{workflow:ralph?'team':'ralph'}} disabled={!session?.actions_enabled} onDone={onDone}>{ralph?'Switch back to the team':'Switch to Ralph mode'}</ActionButton>
+    <div><h3>How build tasks run: {current?.label??'the approved team'}</h3>
+      <p className="muted">{current?.summary??'The developers and validation approved with the spec.'} Changes apply from each task's next start.</p></div>
+    <div className="workflow-picker">
+      <select aria-label="Team for build tasks" value={choice} onChange={e=>setChoice(e.target.value)}>
+        <option value="team">The approved team</option>
+        {SHAPES.filter(s=>s.projects).map(s=><option key={s.id} value={s.id}>{s.label} ({s.cost})</option>)}
+      </select>
+      {choice!==workflow&&picked&&<small className="muted">{picked.summary}</small>}
+      <ActionButton operation="set_project_workflow" target={id} args={{workflow:choice}} disabled={!session?.actions_enabled||choice===workflow} onDone={onDone}>Use this team</ActionButton>
+    </div>
   </section>;
 }

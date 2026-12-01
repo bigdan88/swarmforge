@@ -93,9 +93,11 @@ def acceptable(ev: TestEvidence, before: TestEvidence | None) -> tuple[bool, str
 
 
 class RalphLoop:
-    def __init__(self, orch):
+    def __init__(self, orch, member: str = ""):
         self.o = orch
-        self.state_dir = orch.run_dir / "ralph"
+        self.member = member          # "" for a single loop; "m1", "m2", ... in a Ralph squad
+        self.prefix = f"{member}-" if member else ""
+        self.state_dir = orch.run_dir / "ralph" / member if member else orch.run_dir / "ralph"
         self.state_dir.mkdir(parents=True, exist_ok=True)
         self.kept = self.thrown = 0
         self.stopped = ""
@@ -106,7 +108,7 @@ class RalphLoop:
     # ------------------------------------------------------------ plan files
     def _state_key(self) -> str:
         from .worklog import lineage
-        return "ralph_files:" + lineage(self.o.store, self.o.run_id)
+        return "ralph_files:" + lineage(self.o.store, self.o.run_id) + (f":{self.member}" if self.member else "")
 
     def restore(self) -> None:
         """Start from this run's files, else from the last attempt at the same work."""
@@ -206,9 +208,9 @@ class RalphLoop:
         o = self.o
         from .agent.tools import READ_TOOLS, WRITE_TOOLS, ToolContext
         started, spent0 = time.monotonic(), o.budget.spent
-        path, branch = await asyncio.to_thread(o.ws.create_worktree, f"pass{n}")
-        key = f"pass{n}"
-        o.store.upsert_task(o.run_id, key, title=f"Ralph pass {n}", kind="implement", role=o.single_role,
+        key = f"{self.prefix}pass{n}"
+        path, branch = await asyncio.to_thread(o.ws.create_worktree, key)
+        o.store.upsert_task(o.run_id, key, title=f"Ralph {self.member + ' ' if self.member else ''}pass {n}", kind="implement", role=o.single_role,
                             state="RUNNING", branch=branch, worktree=str(path), started_at=time.time(), cycle=n)
         try:
             self._into(path)
@@ -264,22 +266,22 @@ class RalphLoop:
             self.save()
             await asyncio.to_thread(o.ws.remove_worktree, path)
 
-    async def run(self, repo_summary: str) -> None:
+    def _setup(self, repo_summary: str, label: str) -> None:
         o = self.o
         self.repo_summary = repo_summary
         self._exclude()
-        self.restore()
-        o.plan_summary = "Ralph mode: one developer, fresh passes, one plan item per pass"
+        o.plan_summary = label
         o.store.update_run(o.run_id, plan_json=json.dumps({"summary": o.plan_summary, "tasks": [], "acceptance_criteria": [],
                                                            "mode": "ralph"}))
         o.sm.transition(RunState.PLANNING)
-        o.sm.transition(RunState.TASK_VALIDATION, "Ralph mode: the agent keeps its own plan")
-        o.log("ralph", f"Ralph mode: up to {MAX_PASSES} fresh passes by {o.cfg.roles[o.single_role].model}; "
-                       "each pass is kept only if the tests do not get worse")
+        o.sm.transition(RunState.TASK_VALIDATION, "Ralph mode: the agents keep their own plans")
+
+    async def loop(self) -> int:
+        """Passes until the plan is done, progress stalls, or money/time would run out. Returns the pass count."""
+        o = self.o
+        self.restore()
         before: TestEvidence | None = getattr(o, "baseline", None)
-        idle = 0
-        n = 0
-        o.sm.transition(RunState.TASK_EXECUTION)
+        idle = n = 0
         while True:
             o._check_cancel()
             if n >= MAX_PASSES:
@@ -293,7 +295,8 @@ class RalphLoop:
                 self.stopped = room
                 break
             n += 1
-            o.store.update_run(o.run_id, repair_cycle=n)
+            if not self.member:
+                o.store.update_run(o.run_id, repair_cycle=n)
             ev = await self.one_pass(n, before)
             if ev is not None:
                 before, idle = ev, 0
@@ -302,31 +305,63 @@ class RalphLoop:
                 if idle >= STUCK_AFTER:
                     self.stopped = f"{idle} passes in a row made no progress"
                     break
-        summary = {"passes": n, "kept": self.kept, "thrown_away": self.thrown, "stopped": self.stopped,
-                   "open_items": open_items(self.plan()) if self.plan().strip() else None}
-        o.store.kv_set("ralph_summary:" + o.run_id, json.dumps(summary))
-        (o.artifacts).mkdir(parents=True, exist_ok=True)
+        self.passes = n
         for name in FILES:
             src = self.state_dir / name
             if src.exists():
-                (o.artifacts / f"ralph-{name}").write_text(_read(src), encoding="utf-8")
-        o.log("ralph", f"loop ended after {n} pass(es): {self.kept} kept, {self.thrown} thrown away; stopped because {self.stopped}",
-              data=summary)
+                o.artifacts.mkdir(parents=True, exist_ok=True)
+                (o.artifacts / f"ralph-{self.prefix}{name}").write_text(_read(src), encoding="utf-8")
+        o.log("ralph", f"{'loop ' + self.member if self.member else 'loop'} ended after {n} pass(es): {self.kept} kept, "
+                       f"{self.thrown} thrown away; stopped because {self.stopped}")
+        return n
+
+    async def run(self, repo_summary: str) -> None:
+        o = self.o
+        self._setup(repo_summary, "Ralph mode: one developer, fresh passes, one plan item per pass")
+        o.log("ralph", f"Ralph mode: up to {MAX_PASSES} fresh passes by {o.cfg.roles[o.single_role].model}; "
+                       "each pass is kept only if the tests do not get worse")
+        o.sm.transition(RunState.TASK_EXECUTION)
+        await self.loop()
+        await RalphLoop._finish(o, [self])
+
+    @staticmethod
+    async def run_squad(o, loops: list["RalphLoop"], repo_summary: str) -> None:
+        """Several loops at once, each on its own plan. Each kept pass merges into the shared result
+        branch; a pass that conflicts with another loop's work is thrown away and retried from the
+        newer code."""
+        loops[0]._setup(repo_summary, f"Ralph squad: {len(loops)} loops in parallel, one plan each")
+        for lp in loops[1:]:
+            lp.repo_summary = repo_summary
+        o.sm.transition(RunState.TASK_EXECUTION)
+        await asyncio.gather(*(lp.loop() for lp in loops))
+        await RalphLoop._finish(o, loops)
+
+    @staticmethod
+    async def _finish(o, loops: list["RalphLoop"]) -> None:
+        kept = sum(lp.kept for lp in loops)
+        passes = sum(getattr(lp, "passes", 0) for lp in loops)
+        open_left = sum(open_items(lp.plan()) for lp in loops if lp.plan().strip())
+        stopped = "; ".join((f"{lp.member}: " if lp.member else "") + lp.stopped for lp in loops)
+        summary = {"passes": passes, "kept": kept, "thrown_away": sum(lp.thrown for lp in loops), "stopped": stopped,
+                   "open_items": open_left if any(lp.plan().strip() for lp in loops) else None}
+        if len(loops) > 1:
+            summary["loops"] = [{"member": lp.member, "passes": getattr(lp, "passes", 0), "kept": lp.kept,
+                                 "thrown_away": lp.thrown, "stopped": lp.stopped} for lp in loops]
+        o.store.kv_set("ralph_summary:" + o.run_id, json.dumps(summary))
+        o.log("ralph", f"{passes} pass(es) in total: {kept} kept, {summary['thrown_away']} thrown away", data=summary)
         o.sm.transition(RunState.INTEGRATION)
         changed = await asyncio.to_thread(o.ws.changed_files)
         if not changed:
-            raise RunAborted(RunState.FAILED, f"Ralph mode kept no changes in {n} pass(es); stopped because {self.stopped}")
+            raise RunAborted(RunState.FAILED, f"Ralph mode kept no changes in {passes} pass(es); stopped because {stopped}")
         o.sm.transition(RunState.TESTING)
         await o._ensure_deps(o.ws.repo, "repo")
         final = await run_tests(o.sandbox, o.ws.repo, o.cfg.project.test_command, o.artifacts, "final",
                                 o.cfg.sandbox.command_timeout_s)
-        o._record_tests(final, n + 1)
+        o._record_tests(final, passes + 1)
         o.log("test", f"final test run of the kept passes: {final.short()}", level="info" if final.ok else "warn")
         o.sm.transition(RunState.CODE_REVIEW, "Ralph mode has no separate reviewer; the tests are the gate")
-        baseline = getattr(o, "baseline", None)
-        ok, why = acceptable(final, baseline)
+        ok, why = acceptable(final, getattr(o, "baseline", None))
         if not ok:
             raise RunAborted(RunState.FAILED, f"the kept passes together fail the tests: {why}")
-        left = open_items(self.plan()) if self.plan().strip() else 0
-        o.sm.transition(RunState.APPROVED, f"{self.kept} pass(es) kept; {final.short()}"
-                        + (f"; {left} plan item(s) still open ({self.stopped})" if left else ""))
+        o.sm.transition(RunState.APPROVED, f"{kept} pass(es) kept; {final.short()}"
+                        + (f"; {open_left} plan item(s) still open ({stopped})" if open_left else ""))

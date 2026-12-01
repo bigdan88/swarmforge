@@ -51,10 +51,11 @@ def start_run(cfg: Config, *, repo: str | None, issue_url: str | None = None,
         args.append("--single")
         if single_role:
             args += ["--role", single_role]
-    elif mode in ("reviewed", "auto", "ralph"):
-        args += ["--mode", mode]
     elif mode != "swarm":
-        raise ValueError(f"unknown run mode: {mode}")
+        from .shapes import MODES
+        if mode not in MODES:
+            raise ValueError(f"unknown run mode: {mode}")
+        args += ["--mode", mode]
     if budget is not None:
         args += ["--budget", str(budget)]
     if max_cycles is not None:

@@ -78,3 +78,5 @@
 .decline-form button{align-self:flex-start}
 .workflow-choice{display:flex;gap:16px;align-items:center;justify-content:space-between;flex-wrap:wrap;border:1px solid var(--line);border-radius:12px;padding:12px 16px;margin-bottom:16px;background:var(--panel)}
 .workflow-choice h3{margin:0 0 4px}.workflow-choice p{margin:0;max-width:70ch}
+.workflow-picker{display:flex;flex-direction:column;gap:6px;align-items:flex-start;min-width:260px}
+.workflow-picker select{min-width:260px}

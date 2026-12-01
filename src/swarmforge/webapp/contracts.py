@@ -291,7 +291,7 @@ class ProjectDetail(PublicResponse):
     requests: list[ChatRequest] = Field(default_factory=list, max_length=5)
     recovery: dict = Field(default_factory=dict)
     metrics: dict = Field(default_factory=dict)
-    workflow: Literal["team", "ralph"] = "team"
+    workflow: str = "team"
 
 
 class ConversationSummary(PublicResponse):

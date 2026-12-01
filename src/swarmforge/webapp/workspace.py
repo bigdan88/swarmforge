@@ -81,7 +81,7 @@ class WorkspaceReader(WorkReader):
                     "tasks": [dict(r) for r in conn.execute(self.queue_projection + " WHERE q.project_id=? ORDER BY q.position LIMIT 100", (pid,))],
                     "events": [dict(r) for r in conn.execute("SELECT id,ts,kind,substr(detail,1,12000) AS detail FROM project_events WHERE project_id=? ORDER BY id DESC LIMIT 50", (pid,))],
                     "messages": messages, "requests": requests, "recovery": recovery,
-                    "workflow": "ralph" if (conn.execute("SELECT value FROM kv WHERE key=?", ("project_workflow:" + pid,)).fetchone() or [None])[0] == "ralph" else "team"}
+                    "workflow": (conn.execute("SELECT value FROM kv WHERE key=?", ("project_workflow:" + pid,)).fetchone() or [None])[0] or "team"}
 
     @staticmethod
     def _messages(conn, cid):

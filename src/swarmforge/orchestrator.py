@@ -77,7 +77,9 @@ class Orchestrator:
                  heal_of: str | None = None, heal_attempt: int | None = None,
                  heal_context: str | None = None, execution_id: str | None = None,
                  retry_of: str | None = None):
-        assert mode in ("swarm", "single", "reviewed", "auto", "ralph")
+        from .shapes import base_mode
+        self.shape = mode                  # the team shape the owner chose (see teams.py)
+        mode = base_mode(mode)             # the core workflow it builds on
         from .effective_config import resolve_variant
         self.cfg, self._variant_note = resolve_variant(config, store)
         self.store = store
@@ -179,7 +181,7 @@ class Orchestrator:
         (self.run_dir / "transcripts").mkdir(exist_ok=True)
         self.artifacts = self.run_dir / "artifacts"
         self.store.create_run(
-            self.run_id, mode=self.mode, issue_url=issue_url or issue_file, run_dir=str(self.run_dir),
+            self.run_id, mode=self.shape, issue_url=issue_url or issue_file, run_dir=str(self.run_dir),
             seed_run_id=self.seed_run_id, heal_of=self.heal_of, heal_attempt=self.heal_attempt,
             retry_of=self.retry_of,
             budget_usd=self.cfg.limits.budget_usd, pid=os.getpid(), variant_id=self.cfg.active_variant,
@@ -481,13 +483,21 @@ class Orchestrator:
                          f"integration branch {self.ws.integration_branch})")
         repo_summary = await self._inspect_repo()
         self._retrieve_knowledge()
+        from . import shapes as teams
         if self.mode == "ralph":
             from .ralph import RalphLoop
-            await RalphLoop(self).run(repo_summary)
+            if self.shape == "ralph-squad":
+                await teams.ralph_squad(self, repo_summary)
+            else:
+                await RalphLoop(self).run(repo_summary)
             await self._deliver()
             return
         if self.mode == "auto":
             await self._route(repo_summary)
+        if self.shape == "army":
+            teams.prepare_army(self)
+        if self.shape == "architect":
+            await teams.architect(self, repo_summary)
 
         # -------------------------------------------------- planning
         self.sm.transition(RunState.PLANNING)
@@ -503,6 +513,8 @@ class Orchestrator:
                  data=plan.to_dict())
         if self._same_repo_mode() == "coordinate":
             await self._coordinate("plan")
+        if self.shape == "testfirst" and self.cfg.review.independent_agents:
+            await teams.tests_first(self)
 
         cycle = 0
         tasks = plan.tasks
@@ -516,7 +528,13 @@ class Orchestrator:
                 self.log("test", "tester starts now, alongside the developers (limits.tester_with_developers)")
                 self._early_tester = asyncio.ensure_future(self._run_tester(0, early=True))
             try:
-                sched = await self._run_tasks(tasks, cycle, done_ids)
+                if cycle == 0 and self.shape == "tournament":
+                    self._current_tasks = list(tasks)
+                    sched = await teams.tournament(self, tasks[0])
+                else:
+                    sched = await self._run_tasks(tasks, cycle, done_ids)
+                if self.shape == "testfirst":
+                    await asyncio.to_thread(teams.restore_locked_tests, self)
             except BaseException:
                 await self._cancel_early_tester()
                 raise
@@ -546,7 +564,11 @@ class Orchestrator:
                 self._visual_findings = await self._visual_review(cycle)
                 review = await self._review(cycle, evidence)
 
+            self._last_evidence = evidence
             problems = self._gate(cycle, evidence, tester_report, review, failed_tasks)
+            if self.shape == "redteam" and not problems and getattr(self, "_redteam_rounds", 0) < 2:
+                self._redteam_rounds = getattr(self, "_redteam_rounds", 0) + 1
+                problems = await teams.red_team(self, cycle)
             if not problems:
                 problems = await self._update_with_base(cycle)
             if not problems:
@@ -556,7 +578,7 @@ class Orchestrator:
             self.sm.transition(RunState.FIX_REQUIRED, f"{len(problems)} blocking problem(s)")
             for p in problems:
                 self.log("gate", p["summary"], level="warn")
-            max_cycles = self.cfg.limits.max_repair_cycles if self.mode != "single" else 0
+            max_cycles = self.cfg.limits.max_repair_cycles if self.mode != "single" or self.shape == "solo" else 0
             if cycle >= max_cycles:
                 raise RunAborted(RunState.FAILED,
                                  f"repair limit reached ({max_cycles} cycle(s)); "
@@ -723,7 +745,7 @@ class Orchestrator:
                 choice, reason = d["mode"], str(d.get("reason") or "")[:300]
         except (LLMError, json.JSONDecodeError) as e:
             self.log("routing", f"routing call failed ({e}); using the one-developer workflow", level="warn")
-        self.mode = choice
+        self.mode = self.shape = choice
         self.store.update_run(self.run_id, mode=choice)
         self.log("routing", f"auto workflow -> {choice}: {reason}", data={"mode": choice, "reason": reason})
 
@@ -860,6 +882,7 @@ class Orchestrator:
             parts.append(f"Your dependencies ({', '.join(task.depends_on)}) are already merged into your worktree.")
         if self.knowledge_dev_block:
             parts.append(self.knowledge_dev_block)
+        parts.append(getattr(self, "_shape_dev_note", ""))
         parts.append(self._test_hint())
         if not self.cfg.review.independent_agents:
             criteria = getattr(getattr(self, "plan", None), "acceptance_criteria", [])
@@ -891,10 +914,15 @@ class Orchestrator:
                               command_timeout_s=self.cfg.sandbox.command_timeout_s,
                               artifacts_dir=self.artifacts / f"task-{task.id}",
                               test_command=self.cfg.project.test_command, base_sha=self.ws.base_sha)
-            res = await self._agent(task.role, task.id, prompts.DEVELOPER_SYSTEM,
-                                    self._dev_prompt(task, attempt, prev_error),
-                                    READ_TOOLS + WRITE_TOOLS + self._exec_tools(), self._finish_terminal(), ctx,
-                                    transcript_suffix=f"a{attempt}")
+            if self.shape == "pair":
+                from .shapes import pair_develop
+                res = await pair_develop(self, task, attempt, prev_error, ctx,
+                                         READ_TOOLS + WRITE_TOOLS + self._exec_tools(), self._finish_terminal())
+            else:
+                res = await self._agent(task.role, task.id, prompts.DEVELOPER_SYSTEM,
+                                        self._dev_prompt(task, attempt, prev_error),
+                                        READ_TOOLS + WRITE_TOOLS + self._exec_tools(), self._finish_terminal(), ctx,
+                                        transcript_suffix=f"a{attempt}")
             if res.ok:
                 break
             prev_error = res.error
@@ -1290,7 +1318,7 @@ class Orchestrator:
     # ================================================================ delivery
     async def _deliver(self) -> None:
         issue = self.issue
-        if self.mode == "single":
+        if self.mode == "single" and self.shape != "solo":
             self.sm.transition(RunState.COMPLETED, "single-agent run finished (no independent review, so no PR is created)")
             return
         owner = issue.owner or (self.ref.owner if getattr(self, "ref", None) else None)
@@ -1872,7 +1900,8 @@ class Orchestrator:
         self.log("agent", msg, task_key=key, role=role, data=data)
 
     async def _agent(self, role: str, key: str, system: str, user: str, tools: list[str],
-                     terminal: TerminalTool, ctx: ToolContext, transcript_suffix: str = "") -> AgentResult:
+                     terminal: TerminalTool, ctx: ToolContext, transcript_suffix: str = "",
+                     max_steps: int | None = None) -> AgentResult:
         rc = self.cfg.roles[role]
         name = f"{key}-{role}" + (f"-{transcript_suffix}" if transcript_suffix else "")
         use_pi = rc.runtime == "pi" and terminal.name == "finish" and ctx.sandbox is not None
@@ -1883,7 +1912,7 @@ class Orchestrator:
             system = system + "\n\nAdditional guidance for this role:\n" + extra
         spec = AgentSpec(
             role=role, task_key=key, system_prompt=system, user_prompt=user, tools=tools,
-            terminal=terminal, ctx=ctx, max_steps=rc.max_steps, timeout_s=rc.timeout_s,
+            terminal=terminal, ctx=ctx, max_steps=max_steps or rc.max_steps, timeout_s=rc.timeout_s,
             transcript_path=self.run_dir / "transcripts" / f"{name}.jsonl",
             should_cancel=self._should_cancel,
             on_event=lambda kind, msg, data: self._agent_event(kind, msg, data, key, role, ctx))
