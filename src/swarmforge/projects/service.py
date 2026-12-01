@@ -15,6 +15,25 @@ from .spec import ProjectError, compact_living, fixed, replace_living, validate
 from .store import Projects
 
 
+
+def investigate_first(tasks: list[dict], items: list[dict], milestone: int) -> list[dict]:
+    """Once a build task has failed twice in this milestone, an investigation (spike) the lead planned
+    runs before anything else instead of waiting behind the repair that keeps failing. Re-plans used to
+    cancel a waiting spike and queue it again behind the same repair, so it never ran.
+    Spikes that depend on unfinished work keep the lead's order."""
+    from collections import Counter
+    failed = Counter(q["project_key"] for q in items if q.get("milestone") == milestone and q["status"] == "failed"
+                     and not str(q.get("project_key") or "").startswith("spike:"))
+    if not any(n >= 2 for n in failed.values()):
+        return tasks
+    tasks = [dict(t) for t in tasks]
+    for t in tasks:
+        if t.get("kind") == "spike" and not t.get("depends_on"):
+            t["ready"] = True
+    # Move only independent investigations. The remaining validated order may
+    # contain a build followed by a ready spike that depends on that build.
+    return sorted(tasks, key=lambda t: 0 if t.get("kind") == "spike" and t.get("ready") and not t.get("depends_on") else 1)
+
 def lane(pid):
     return "project-" + pid
 
@@ -779,6 +798,7 @@ async def _advance(cfg, store, pid, *, repository=None, ask=None, transport=None
             checkpoint(store, p, result["reason"], config=cfg)
             turn.mark("applied", {"result": "Milestone checks evaluated", "status": ps.get(pid)["status"]})
             return
+        result["tasks"] = investigate_first(result["tasks"], ps.items(pid), p["current_milestone"])
         ready = [t for t in result["tasks"] if t.get("ready")]
         next_budget = ready[0]["budget_usd"]
         if spent + next_budget > p["budget_usd"] or mspent + next_budget > milestone_limit(cfg, p, ms):

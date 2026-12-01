@@ -71,6 +71,13 @@ using the existing provider-reported/estimated accounting; provider requests can
 cost of the final in-flight response.
 
 The worker recovers terminal project runs after a restart instead of repeating their PR creation.
+The Work list groups project attempts by project, milestone and stable task key;
+cancelled and tentative plans that never ran do not inflate the attempt count.
+Sharing a recovery allowance does not make different planned tasks the same task.
+Retries retain earlier code when the only merge conflict is the lead-owned project
+specification, taking that file from the current base. Source-code conflicts still
+require normal resolution. A developer's unfinished code at a step/time limit is
+retained for repair while its task remains failed and all delivery gates still apply.
 Tasks and their retries/replacements now share a persisted spending allowance and wall-clock deadline.
 See [bounded execution and recovery](EXECUTION.md) for progress detection, recovery caps, waiting-time
 semantics and the handling of uncertain publication. Project and milestone limits remain separate.

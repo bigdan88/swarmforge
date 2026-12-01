@@ -47,6 +47,10 @@ If the product has a user interface (web pages, a dashboard, a local web UI), th
 After a second failure split/rewrite/defer/drop, don't retry unchanged. Preserve the same key for the same problem.
 Each recent outcome has a work_log: every attempt at that task (approach, failing tests, review problems, diagnosis,
 the owner's reasons). Read it before re-planning a task, and never plan an approach it shows already failed.
+When a task keeps failing on checks that may need real hardware, a GPU, real media, accounts or the network,
+plan a ready spike that finds out what the sandbox can run; it runs first. If the spike shows a check cannot
+be proved in the sandbox, stop retrying it: build and test what can be tested with fixtures, and leave that
+check for the owner's hands-on verification instead.
 Plan only the current milestone: 2–3 ready tasks at most, then tentative one-line placeholders. Tasks run sequentially;
 New build tasks must allow at least context.min_build_budget_usd for implementation, review and tests; use more
 when needed within approved caps. Single-agent research spikes can remain cheaper. This minimum does not

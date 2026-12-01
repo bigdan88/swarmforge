@@ -103,7 +103,13 @@ Unit-test runner commands cannot be labelled as product checks.
 The runner copies application source to a fresh workspace, excluding original
 `data/`, databases, credentials, Git state, virtual environments and caches.
 Dependencies use the existing approved installation policy; Python packages are
-installed locally into the verification workspace. Each check gets a fresh copy
+installed locally into the verification workspace. Dependency preparation includes
+the declared `build-system.requires`, plus wheel support for setuptools packages,
+so offline application installation can import its build backend. These tools use
+the same scoped directory and approved install network; verification does not gain
+network access. Packaging failures retain the installer error in their evidence
+instead of suggesting that every application journey independently failed.
+Each check gets a fresh copy
 so one check cannot pass by reading another check's stale output.
 Declared file/JSON/SQLite output paths are removed from that disposable copy
 before execution, so output left behind by unit tests or a manual run cannot

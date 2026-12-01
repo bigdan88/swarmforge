@@ -30,9 +30,53 @@ def test_plan_from_requirements_and_pyproject(tmp_path):
     _write_helper(tmp_path)
     spec = json.loads((tmp_path / ".swarmforge" / "sf_deps.json").read_text())
     assert spec["req_files"] == ["requirements.txt"] and spec["file_reqs_parsed"] is True
-    assert set(spec["requirements"]) == {"requests>=2", "httpx>=0.27", "pytest>=8"}
+    assert set(spec["requirements"]) == {"requests>=2", "httpx>=0.27", "pytest>=8", "setuptools>=40.8.0", "wheel"}
     p2 = plan_install(tmp_path, install_command="pip install -e . --target x")
     assert p2.command == "pip install -e . --target x" and p2.fingerprint != p.fingerprint
+
+
+async def test_declared_build_backend_is_installed_before_offline_verification(tmp_path):
+    import json
+    (tmp_path / "pyproject.toml").write_text(
+        '[build-system]\nrequires=["setuptools>=68"]\nbuild-backend="setuptools.build_meta"\n'
+        '[project]\nname="mnemos"\nversion="0.1"\ndependencies=["fastapi>=0.110"]\n')
+    sb = RecordingSandbox()
+    status, _, old = await ensure_deps(sb, tmp_path)
+    assert status == "installed" and sb.calls[0]["network"] == "bridge"
+    spec = json.loads((tmp_path / ".swarmforge/sf_deps.json").read_text())
+    assert set(spec["pyproject_reqs"]) == {"setuptools>=68", "wheel", "fastapi>=0.110"}
+    # A backend change must invalidate the cached install, even with unchanged runtime deps.
+    path = tmp_path / "pyproject.toml"
+    path.write_text(path.read_text().replace("setuptools>=68", "hatchling>=1").replace("setuptools.build_meta", "hatchling.build"))
+    status, _, new = await ensure_deps(sb, tmp_path)
+    assert status == "installed" and new.fingerprint != old.fingerprint
+    spec = json.loads((tmp_path / ".swarmforge/sf_deps.json").read_text())
+    assert "hatchling>=1" in spec["requirements"] and "wheel" not in spec["requirements"]
+
+
+def test_legacy_packages_get_scoped_build_tools(tmp_path):
+    import json
+    from swarmforge.deps import _write_helper
+    (tmp_path / "setup.py").write_text("from setuptools import setup\nsetup(name='example', version='0.1')\n")
+    assert plan_install(tmp_path).sources == ["setup.py"]
+    _write_helper(tmp_path)
+    spec = json.loads((tmp_path / ".swarmforge/sf_deps.json").read_text())
+    assert set(spec["requirements"]) == {"setuptools>=40.8.0", "wheel"}
+
+
+async def test_application_install_failure_names_the_underlying_packaging_error(tmp_path):
+    from swarmforge.verification import install_application
+    (tmp_path / "pyproject.toml").write_text('[project]\nname="example"\nversion="0.1"\n')
+
+    class BrokenInstaller(RecordingSandbox):
+        async def run(self, workspace, command, **kwargs):
+            assert "--no-build-isolation" in command and kwargs.get("network") is None
+            return CommandResult(command, 2, "Traceback...\nBackendUnavailable: Cannot import 'setuptools.build_meta'\n", .1)
+
+    artifacts = tmp_path / "artifacts"
+    reason = await install_application(BrokenInstaller(), tmp_path, artifacts, 30)
+    assert "Cannot import 'setuptools.build_meta'" in reason
+    assert "BackendUnavailable" in (artifacts / "application-install.log").read_text()
 
 
 async def test_ensure_deps_uses_network_once_and_caches(tmp_path):

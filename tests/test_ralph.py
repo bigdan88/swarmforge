@@ -229,3 +229,117 @@ def test_a_project_can_switch_its_build_tasks_to_ralph_mode(tmp_path, cfg):
     assert not actions.execute(str(uuid.uuid4()), "set_project_workflow", "p1", {"workflow": "solo"})["ok"]
     actions.execute(str(uuid.uuid4()), "set_project_workflow", "p1", {"workflow": "team"})
     assert project_workflow(store, "p1") == "team"
+
+
+def test_project_attempts_count_real_runs_of_the_same_task_only(tmp_path, cfg):
+    from fastapi.testclient import TestClient
+
+    from swarmforge.webapp.app import create_app
+
+    store = Store(cfg.db_path)
+    for rid in ("f1", "f2"):
+        store.create_run(rid, state="FAILED", repo="o/r", issue_title="Fix jobs", execution_id="f1", finished_at=1)
+    add = lambda key, status, run=None: store.queue_add(key, "b", "o/r", status=status, run_id=run, project_id="p1",
+                                                         milestone=5, project_key=key, execution_id="f1")
+    add("fix-jobs", "failed", "f1")
+    add("fix-jobs", "failed", "f2")
+    for _ in range(3):  # re-plans cancelled copies of other tasks that shared the recovery allowance
+        add("fix-ffmpeg", "cancelled")
+        add("spike:media", "cancelled")
+    add("fix-jobs", "cancelled")  # a copy of this task that never started
+    current = add("fix-jobs", "queued")
+    add("fix-ffmpeg", "tentative")
+    with TestClient(create_app(cfg.db_path, tmp_path), base_url="http://127.0.0.1") as client:
+        rows = client.get("/api/v1/work?limit=100&fold=true").json()["items"]
+    jobs = [r for r in rows if r["title"] == "fix-jobs"]
+    assert len(jobs) == 1 and jobs[0]["id"] == f"task-{current}" and jobs[0]["attempts"] == 3  # 2 runs + the waiting one
+    ffmpeg = [r for r in rows if r["title"] == "fix-ffmpeg"]
+    assert len(ffmpeg) == 1 and ffmpeg[0]["attempts"] == 1
+
+
+def test_investigation_runs_first_once_a_repair_keeps_failing():
+    from swarmforge.projects.service import investigate_first
+
+    plan = [{"key": "fix-jobs", "kind": "build", "ready": True, "depends_on": []},
+            {"key": "spike-media", "kind": "spike", "ready": False, "depends_on": []},
+            {"key": "spike-later", "kind": "spike", "ready": False, "depends_on": ["fix-jobs"]},
+            {"key": "gate", "kind": "build", "ready": False, "depends_on": ["spike-media"]}]
+    once = [{"project_key": "fix-jobs", "milestone": 5, "status": "failed"}]
+    assert investigate_first(plan, once, 5) == plan  # one failure: the lead's order stands
+    twice = once * 2
+    out = investigate_first(plan, twice, 5)
+    assert [t["key"] for t in out] == ["spike-media", "fix-jobs", "spike-later", "gate"]
+    assert out[0]["ready"] and not out[2]["ready"] and not plan[1]["ready"]
+    assert investigate_first(plan, twice, 4) == plan  # failures in another milestone don't count
+
+    dependent = [dict(plan[0]), {"key": "spike-dependent", "kind": "spike", "ready": True, "depends_on": ["fix-jobs"]},
+                 dict(plan[1])]
+    reordered = investigate_first(dependent, twice, 5)
+    assert [t["key"] for t in reordered] == ["spike-media", "fix-jobs", "spike-dependent"]
+
+
+def _git(cwd, *args):
+    return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=cwd, check=True,
+                          capture_output=True, text=True).stdout.strip()
+
+
+def test_a_retry_keeps_its_code_when_only_the_project_spec_conflicts(tmp_path):
+    from swarmforge.workspace import GitWorkspace, StaleSeed
+
+    src = tmp_path / "src"
+    src.mkdir()
+    _git(src, "init", "-q", "-b", "main")
+    (src / "docs").mkdir()
+    (src / "docs" / "project-spec.md").write_text("spec v1\n")
+    (src / "app.py").write_text("x = 1\n")
+    _git(src, "add", "-A")
+    _git(src, "commit", "-qm", "init")
+    first = GitWorkspace(tmp_path / "run1", "run1", "swarmforge/")
+    first.prepare(str(src), None)
+    _git(first.repo, "config", "user.name", "t")
+    _git(first.repo, "config", "user.email", "t@t")
+    (first.repo / "app.py").write_text("x = 2  # the previous attempt's code\n")
+    (first.repo / "docs" / "project-spec.md").write_text("spec v1 + attempt log\n")
+    _git(first.repo, "commit", "-qam", "attempt 1")
+    # Meanwhile the lead updated the living spec on main.
+    (src / "docs" / "project-spec.md").write_text("spec v2 from the lead\n")
+    _git(src, "commit", "-qam", "lead update")
+
+    def retry(name, owned):
+        ws = GitWorkspace(tmp_path / name, name, "swarmforge/")
+        ws.prepare(str(src), None)
+        _git(ws.repo, "config", "user.name", "t")
+        _git(ws.repo, "config", "user.email", "t@t")
+        return ws, ws.seed_from(first.repo, first.integration_branch, base_owned=owned)
+
+    with pytest.raises(StaleSeed):
+        retry("run2", ())
+    ws, _ = retry("run3", ("docs/project-spec.md",))
+    assert ws.seed_resolved == ["docs/project-spec.md"]
+    assert (ws.repo / "app.py").read_text() == "x = 2  # the previous attempt's code\n"
+    assert (ws.repo / "docs" / "project-spec.md").read_text() == "spec v2 from the lead\n"
+
+
+async def test_a_developer_that_runs_out_of_steps_keeps_its_unfinished_work(cfg, sample_repo, browser_slot):
+    cfg.knowledge.enabled = False
+    role = cfg.developer_roles[0]
+    cfg.roles[role].max_steps = 3
+    cfg.limits.task_retries = 0
+
+    def busy_dev(body):
+        n = _n(body)
+        if n == 0:
+            return {"content": "", "tool_calls": [tool_call("write_file", {"path": "inventory/half.py", "content": "HALF = True\n"}, "w")]}
+        return {"content": "", "tool_calls": [tool_call("read_file", {"path": "README.md"}, f"r{n}")]}
+
+    store = Store(cfg.db_path)
+    fake = FakeProvider({cfg.roles[role].model: busy_dev})
+    with browser_slot():
+        orch = Orchestrator(cfg, store, mode="single", echo=None, llm_transport=fake.transport)
+        run_id = await orch.execute(issue_file=str(ISSUE), repo=str(sample_repo))
+    task = store.tasks(run_id)[0]
+    assert "unfinished work was kept" in (task["error"] or "")
+    files = subprocess.run(["git", "ls-tree", "-r", "--name-only", orch.ws.integration_branch], cwd=orch.ws.repo,
+                           capture_output=True, text=True, check=True).stdout.split()
+    assert "inventory/half.py" in files
+    assert "no code changes were produced" not in (store.get_run(run_id)["state_reason"] or "")

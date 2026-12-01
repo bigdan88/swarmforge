@@ -119,7 +119,11 @@ class Orchestrator:
                          level="warn")
                 return None
         try:
-            return await asyncio.to_thread(self.ws.seed_from, source, branch, config)
+            sha = await asyncio.to_thread(self.ws.seed_from, source, branch, config, self._base_owned_files())
+            if getattr(self.ws, "seed_resolved", None):
+                self.log("repo", f"kept the previous attempt's code; took {self.ws.base_branch}'s version of "
+                                 f"{', '.join(self.ws.seed_resolved)} (the project lead owns it)")
+            return sha
         except StaleSeed as e:
             # the base branch moved and the old work conflicts with it
             self.log("repo", f"cannot reuse the previous attempt's code: {e}. {fresh}.", level="warn")
@@ -127,6 +131,15 @@ class Orchestrator:
             self.log("repo", f"cannot reuse the previous attempt's code from {where}: {str(e)[:300]}. {fresh}.", level="warn")
         await asyncio.to_thread(self.ws.reset_to_base)
         return None
+
+    def _base_owned_files(self) -> tuple[str, ...]:
+        """Files only the base branch's owner changes: a project's living spec (the lead updates it on
+        main between attempts). A retry's copy is never more current, so it must not block reuse."""
+        item = self.store._one("SELECT project_id FROM queue_items WHERE run_id=? AND project_id IS NOT NULL", (self.run_id,))
+        if not item:
+            return ()
+        row = self.store._one("SELECT spec_path FROM projects WHERE id=?", (item["project_id"],))
+        return (row["spec_path"],) if row and row.get("spec_path") else ()
 
     async def _reconcile_earlier_attempts(self) -> None:
         """An earlier attempt may have left a push/PR/merge with an unknown outcome: ask GitHub first,
@@ -889,6 +902,8 @@ class Orchestrator:
                      level="warn")
         if not res or not res.ok:
             self.store.upsert_task(self.run_id, task.id, error=res.error if res else "no result")
+            if res and res.status in ("max_steps", "timeout"):
+                await self._keep_partial(task, path, branch, res.error or res.status)
             return False
         self.store.upsert_task(self.run_id, task.id, summary=res.value["summary"])
         sha = await asyncio.to_thread(self.ws.commit_all, path, f"{task.id}: {task.title}\n\n{res.value['summary']}")
@@ -904,6 +919,20 @@ class Orchestrator:
                 self.store.kv_set(f"self_tests:{self.run_id}:{task.id}", json.dumps(res.value.get("criteria_tests", {})))
             await asyncio.to_thread(self.ws.remove_worktree, path)
         return ok
+
+    async def _keep_partial(self, task: Task, path: Path, branch: str, why: str) -> None:
+        """An agent that ran out of steps or time usually wrote useful code first. Keep it on the
+        integration branch (the task still counts as failed), so the repair cycle and later attempts
+        build on it instead of starting from nothing."""
+        sha = await asyncio.to_thread(self.ws.commit_all, path,
+                                      f"{task.id}: {task.title} (unfinished: {why})"[:4000])
+        if sha is None:
+            return
+        if await self._integrate(task, branch):
+            self.store.upsert_task(self.run_id, task.id, error=f"{why}; its unfinished work was kept for the next step")
+            self.log("task", f"kept the unfinished work ({sha[:8]}) so the repair cycle continues from it",
+                     task_key=task.id, role=task.role, level="warn")
+            await asyncio.to_thread(self.ws.remove_worktree, path)
 
     def _maybe_escalate(self, task: Task, cycle: int, attempt: int) -> None:
         """Start cheap, pay for strength only when needed: a retried task, or any task in a repair

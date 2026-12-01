@@ -12,7 +12,8 @@ SwarmForge runs a separate, explicit install step that DOES have network access:
 
 Sources, in order: `install_command` from swarmforge.project.yml; requirements*.txt /
 dev-requirements.txt in the repo root; [project] dependencies + optional-dependencies (and PEP 735
-[dependency-groups]) from pyproject.toml.
+[dependency-groups]) and build-system requirements from pyproject.toml. Build tools are
+installed in the same scoped dependency directory before offline application installation.
 """
 from __future__ import annotations
 
@@ -50,7 +51,7 @@ def _req_files(ws: Path) -> list[Path]:
 def _pyproject_deps(ws: Path) -> list[str]:
     f = ws / "pyproject.toml"
     if not f.is_file() or tomllib is None:
-        return []
+        return ["setuptools>=40.8.0", "wheel"] if any((ws / name).is_file() for name in ("setup.py", "setup.cfg")) else []
     try:
         data = tomllib.loads(f.read_text(encoding="utf-8"))
     except (tomllib.TOMLDecodeError, UnicodeDecodeError):
@@ -61,6 +62,19 @@ def _pyproject_deps(ws: Path) -> list[str]:
         deps += list(group or [])
     for group in (data.get("dependency-groups") or {}).values():
         deps += [d for d in (group or []) if isinstance(d, str)]
+    build = data.get("build-system")
+    if isinstance(build, dict):
+        deps += [d for d in build.get("requires", []) if isinstance(d, str)]
+        backend = build.get("build-backend", "setuptools.build_meta:__legacy__")
+    elif "project" in data or any((ws / name).is_file() for name in ("setup.py", "setup.cfg")):
+        deps += ["setuptools>=40.8.0"]
+        backend = "setuptools.build_meta:__legacy__"
+    else:
+        backend = ""
+    # Older setuptools delegates wheel building to this package. With build
+    # isolation disabled pip cannot fetch that dynamic requirement during verification.
+    if isinstance(backend, str) and backend.startswith("setuptools.build_meta"):
+        deps.append("wheel")
     return sorted({d for d in deps if isinstance(d, str) and d.strip()})
 
 
@@ -144,7 +158,7 @@ def plan_install(ws: Path, install_command: str | None = None) -> InstallPlan:
     pp = _pyproject_deps(ws)
     if pp:
         h.update("\n".join(pp).encode())
-        sources.append("pyproject.toml")
+        sources.append("pyproject.toml" if (ws / "pyproject.toml").is_file() else "setup.py" if (ws / "setup.py").is_file() else "setup.cfg")
     commands = ["python .swarmforge/sf_deps.py"] if files or pp else []
     manifest = ws / "package.json"
     lockfile = next((ws / name for name in ("npm-shrinkwrap.json", "package-lock.json")

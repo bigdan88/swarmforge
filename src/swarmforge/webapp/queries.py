@@ -84,7 +84,7 @@ class WorkReader:
                      "picked AS (SELECT * FROM work" + clause + ")")
             if fold:
                 base += (", keyed AS (SELECT *, " + self._lineage_key(run_cols, queue_cols) + " AS fold_key FROM picked), "
-                         "ranked AS (SELECT *, COUNT(*) OVER (PARTITION BY fold_key) AS attempts, ROW_NUMBER() OVER "
+                         "ranked AS (SELECT *, MAX(1, SUM(CASE WHEN run_id IS NOT NULL OR status IN ('queued','running') THEN 1 ELSE 0 END) OVER (PARTITION BY fold_key)) AS attempts, ROW_NUMBER() OVER "
                          "(PARTITION BY fold_key ORDER BY " + rank + ",COALESCE(finished_at,updated_at,created_at) DESC,created_at DESC,id DESC) AS fold_rank FROM keyed), "
                          "shown AS (SELECT * FROM ranked WHERE fold_rank=1) ")
             else:
@@ -119,6 +119,12 @@ class WorkReader:
         root = "(SELECT root FROM lineage WHERE id={} LIMIT 1)"
         queue = "(SELECT {} FROM queue_items WHERE id=CAST(substr(keyed_src.id,6) AS INTEGER))"
         parts = []
+        if "project_key" in queue_cols:
+            # A project task folds with its own earlier attempts (same milestone and task key), not
+            # with every other task that happens to share a recovery allowance.
+            parts.append("CASE WHEN keyed_src.id LIKE 'task-%' THEN " + queue.format(
+                "CASE WHEN project_id IS NOT NULL AND project_key IS NOT NULL THEN "
+                "'project:' || project_id || ':' || milestone || ':' || project_key END") + " END")
         if "execution_id" in queue_cols:
             parts.append("CASE WHEN keyed_src.id LIKE 'task-%' THEN " + queue.format("execution_id") + " END")
         parts.append(root.format("keyed_src.run_id"))

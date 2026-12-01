@@ -263,7 +263,8 @@ async def install_application(sandbox: Sandbox, workspace: Path, artifacts: Path
     result = await sandbox.run(workspace, command, artifacts_dir=artifacts, timeout_s=timeout_s)
     (artifacts / "application-install.log").write_text(result.summary(30000), encoding="utf-8")
     if result.exit_code or result.timed_out:
-        return "The application could not be installed in the fresh verification workspace; inspect application-install.log"
+        detail = next((line.strip() for line in reversed(result.output.splitlines()) if line.strip()), "No installer output")
+        return "The application could not be installed in the fresh verification workspace; inspect application-install.log. " + detail[:1000]
     return None
 
 
