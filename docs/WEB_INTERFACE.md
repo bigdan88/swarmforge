@@ -27,7 +27,8 @@ dependencies are already available. Installed wheels can use `python -m swarmfor
 Open `http://127.0.0.1:8600`. The demo creates temporary sample tasks, project drafts, notes and
 conversations. Chat and worker adapters are simulated. A visible banner identifies sample data;
 sample evidence is not proof of real task execution. Changes disappear when the demo stops.
-Do not combine `--demo` with database, configuration or action-mode flags. `--port 8601` is supported.
+Do not combine `--demo` with database, configuration or action-mode flags. `--port 8601`, `--host` and
+`--public-url` are supported.
 
 Browse the configured workspace without writes or workers:
 
@@ -50,6 +51,31 @@ and add a durable action-request journal. Browsing without `--allow-actions` ope
 never creates/migrates a database and starts no worker. Model/worker controls require configuration;
 with `--db PATH --allow-actions` alone, database-only controls are available. A supplied configuration
 and control database must refer to the same workspace. No task, project, model or worker starts on page load.
+
+### Reaching the dashboard from another machine
+
+The dashboard has no login. By default it listens on `127.0.0.1` and only answers requests addressed
+to `localhost`, `127.0.0.1` or `[::1]`, which stops other websites from reaching it through your browser
+(DNS rebinding and cross-site requests). Two options open it up, and both keep those checks for every
+other address:
+
+- `--public-url URL` trusts one more browser address, for example `https://demo.example.com`. Repeat it
+  for several, or set `SWARMFORGE_WEB_PUBLIC_URL` to a comma-separated list (handy in a systemd unit).
+  Requests must name that host, and controls only accept pages served from it. Use it when a proxy or
+  tunnel on the same machine forwards to `http://127.0.0.1:8600`, such as `cloudflared`.
+- `--host ADDRESS` changes where the server listens, for example `0.0.0.0`. Only use it when the proxy
+  runs somewhere loopback can't reach, such as another container or machine.
+
+```sh
+# cloudflared on the same machine points its public hostname at http://127.0.0.1:8600
+python -m swarmforge.webapp --allow-actions --public-url https://demo.example.com
+```
+
+Anyone who can open a trusted address or reach the listening address can browse your work, and with
+`--allow-actions` can start workers, launch projects and approve pushes, which spends your model budget.
+Put the address behind private access such as Cloudflare Access (named emails only) or a VPN, and keep
+the listening port closed in the firewall. The launcher prints a warning whenever either option is used.
+The agents' model relay is separate; see `pi.relay_host` in [SECURITY.md](SECURITY.md).
 
 The existing `swarmforge dashboard` command remains available. Stop this web process to roll back.
 For frontend development, run the API on 8600 and `npm run dev` in `frontend/`. Vite proxies `/api`

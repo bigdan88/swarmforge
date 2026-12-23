@@ -15,7 +15,7 @@ assume its repository snapshot includes these local files. Do not auto-launch ag
 
 ## Implemented
 
-- Optional `swarmforge.webapp` module with a loopback-only FastAPI launcher.
+- Optional `swarmforge.webapp` module with a FastAPI launcher that is loopback-only unless `--host`/`--public-url` are given.
 - Bounded, read-only SQLite projections for queue items and unattached runs.
 - React/TypeScript/Vite Work UI, search/status filters, pagination, task summaries,
   detail selection and URL state, four-second refresh, light/dark themes and phone layout.
