@@ -4,6 +4,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
@@ -14,6 +15,7 @@ from .artifacts import ArtifactReader, ArtifactUnavailable
 from .contracts import RetainedReport, WorkArtifacts, WorkEvidence, WorkItem, WorkPage
 from .queries import WorkReader
 from .auth import LocalSession
+from .hosts import allowed_hosts, public_origins
 from .contracts import ActionCommand, ActionResult, Attachment, UploadCommand
 from .workspace import (WorkspaceReader, benchmarks, failure, failures, feature_history, public_settings,
                         settings_details, speed)
@@ -27,13 +29,17 @@ from .contracts import (ProjectPage, ProjectDetail, ConversationPage, Conversati
 WRITE_LIMITS = {"/api/v1/actions": 128000, "/api/v1/chat/uploads": 7_100_000}
 
 
-def create_app(database: Path, assets: Path | None = None, runs_root: Path | None = None, *, config=None, actions=None, demo=False) -> FastAPI:
+def create_app(database: Path, assets: Path | None = None, runs_root: Path | None = None, *, config=None, actions=None, demo=False,
+               public_urls=()) -> FastAPI:
     if actions is not None:
         config = config or actions.config
         if actions.store.path.resolve() != database.resolve() or (config is not None and config.db_path.resolve() != database.resolve()):
             raise ValueError("Controls, configuration and read projections must use the same database")
     app = FastAPI(title="SwarmForge local API", version="0.1", docs_url=None, redoc_url=None)
-    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "[::1]"])
+    # Loopback names only, plus any public address the operator trusted explicitly (--public-url).
+    # This Host check is the DNS-rebinding guard; the Origin checks below are the cross-site guard.
+    trusted_origins = public_origins(public_urls)
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts(trusted_origins))
     reader = WorkReader(database)
     workspace = WorkspaceReader(database)
     session = LocalSession()
@@ -49,16 +55,23 @@ def create_app(database: Path, assets: Path | None = None, runs_root: Path | Non
         actions.review_artifacts = artifacts  # the explainer reads the same evidence the review shows
     assets = assets or Path(__file__).parents[1] / "resources" / "web"
 
+    def same_origin(origin, request: Request) -> bool:
+        if origin == str(request.base_url).rstrip("/"):
+            return True
+        # Behind a TLS proxy the app sees http://name while the browser sends https://name. Accept a
+        # trusted public origin only when it names the host this request was addressed to.
+        return origin in trusted_origins and urlsplit(origin).hostname == (request.url.hostname or "").lower()
+
     @app.middleware("http")
     async def local_read_only(request: Request, call_next):
         origin = request.headers.get("origin")
         cross_site_api = request.url.path.startswith("/api/") and request.headers.get("sec-fetch-site") == "cross-site"
-        if cross_site_api or (origin and origin != str(request.base_url).rstrip("/")):
+        if cross_site_api or (origin and not same_origin(origin, request)):
             return JSONResponse({"detail": "Cross-origin access is disabled"}, status_code=403)
         if request.method not in ("GET", "HEAD"):
             if actions is None or request.method != "POST" or request.url.path not in WRITE_LIMITS:
                 return JSONResponse({"detail": "This preview is read-only"}, status_code=405)
-            if origin != str(request.base_url).rstrip("/") or not session.authorized(request.cookies.get(session.cookie), request.headers.get("x-csrf-token")):
+            if not same_origin(origin, request) or not session.authorized(request.cookies.get(session.cookie), request.headers.get("x-csrf-token")):
                 return JSONResponse({"detail": "Refresh this page to authorize local controls"}, status_code=403)
             if request.headers.get("x-swarmforge-workspace") != workspace_id:
                 return JSONResponse({"detail": "This page shows a different SwarmForge workspace than the one now running here. "

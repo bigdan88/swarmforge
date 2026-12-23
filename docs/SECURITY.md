@@ -63,6 +63,10 @@ they do not eliminate it.
 * **The dashboard has no authentication.** Streamlit listens on localhost by default. Don't
   expose port 8501 to a network, because anyone who can reach it can start runs (spending your
   API budget) and approve pushes.
+* **The React web app has no authentication either.** It listens on `127.0.0.1` and only accepts
+  loopback host names unless you pass `--host` or `--public-url`. Those options expose every control
+  to whoever can reach the address, so use them only behind private access such as Cloudflare Access
+  or a VPN. See [reaching the dashboard from another machine](WEB_INTERFACE.md#reaching-the-dashboard-from-another-machine).
 * **Prompt injection can still degrade the result** (e.g. convince an agent to write bad code).
   The gates catch failing tests and reviewer-visible problems, not everything. The PR is a draft
   for a reason.

@@ -99,7 +99,10 @@ python scripts/react_dashboard.py --allow-actions   # opens http://127.0.0.1:860
 the lead); without it the app is read-only. Stop it with Ctrl+C and run the same command to restart.
 Try it on sample data, without models or your database, with `python scripts/react_dashboard.py --demo`.
 Installed wheels use `python -m swarmforge.webapp` with the same flags. See the
-[web interface guide](docs/WEB_INTERFACE.md) for every option.
+[web interface guide](docs/WEB_INTERFACE.md) for every option. The app answers only on this computer
+by default; to open it from elsewhere, read
+[reaching the dashboard from another machine](docs/WEB_INTERFACE.md#reaching-the-dashboard-from-another-machine)
+first, because it has no login.
 
 * **Work**: one list of everything: running, waiting, finished and failed tasks, with search and
   status filters. Open a task to see its progress (understand → plan → build → test → review →
