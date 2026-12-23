@@ -25,6 +25,8 @@ from . import evidence
 from .agent.runtime import AgentResult, AgentSpec, run_agent
 from .agent.navtools import NAV_READONLY, NAV_TOOLS
 from .agent.tools import DEV_TOOLS, EXEC_TOOLS, READ_TOOLS, WRITE_TOOLS, TerminalTool, ToolContext, ToolError
+from .agent.teamtools import DELEGATE_TOOLS, MESSAGE_TOOLS
+from . import topology
 from .config import Config
 from .db import Store
 from .github import GitHubClient, GitHubError, Issue, get_token, load_issue_file, parse_issue_url, push_branch
@@ -96,6 +98,8 @@ class Orchestrator:
         self._llm_transport = llm_transport
         self._integration_lock = asyncio.Lock()
         self._conflicts_used = 0
+        self.team: topology.Team | None = None   # this cycle's coding agents (swarm topology)
+        self._team_seats: dict[str, dict] = {}    # agent key -> worktree, branch, role, cycle
         self._evidence_done = False
         self._evidence_shots: list[dict] = []
         self.run_id: str | None = None
@@ -778,10 +782,15 @@ class Orchestrator:
                      level="warn" if st in (TaskState.FAILED, TaskState.BLOCKED) else "info")
 
         self._current_tasks = tasks
+        self.team = self._make_team(tasks, cycle)
         sched = Scheduler(tasks, lambda t: self._execute_task(t, cycle), on_state=on_state,
                           max_concurrency=self.cfg.limits.max_concurrent_agents,
                           satisfied=done_ids, should_cancel=self._should_cancel)
-        res = await sched.run()
+        try:
+            res = await sched.run()
+        finally:
+            if self.team is not None:
+                await self.team.close()
         self.log("schedule", f"cycle {cycle}: {len(res.succeeded)} integrated, {len(res.failed)} failed, "
                              f"{len(res.blocked)} blocked; max parallel agents = {res.max_parallel}",
                  data={"order": res.order_started, "max_parallel": res.max_parallel})
@@ -817,6 +826,7 @@ class Orchestrator:
             parts.append(f"Your dependencies ({', '.join(task.depends_on)}) are already merged into your worktree.")
         if self.knowledge_dev_block:
             parts.append(self.knowledge_dev_block)
+        parts.append(topology.team_brief(getattr(self, "team", None), task.id, pi=self._uses_pi(task.role)))
         parts.append(self._test_hint())
         if attempt > 1:
             parts.append(f"NOTE: a previous attempt at this task ended with: {prev_error}. Your worktree "
@@ -825,6 +835,7 @@ class Orchestrator:
 
     async def _execute_task(self, task: Task, cycle: int) -> bool:
         path, branch = await asyncio.to_thread(self.ws.create_worktree, task.id)
+        start_sha = await asyncio.to_thread(self.ws.head, path)
         await self._ensure_deps(path, task.id)
         self.store.upsert_task(self.run_id, task.id, branch=branch, worktree=str(path))
         self.log("task", f"worktree {path.name} on branch {branch} ({self.cfg.roles[task.role].model})",
@@ -839,10 +850,11 @@ class Orchestrator:
                               command_timeout_s=self.cfg.sandbox.command_timeout_s,
                               artifacts_dir=self.artifacts / f"task-{task.id}",
                               test_command=self.cfg.project.test_command, base_sha=self.ws.base_sha)
+            team_tools = self._attach_team(ctx, task.id, path, branch, task.role, cycle)
             res = await self._agent(task.role, task.id, prompts.DEVELOPER_SYSTEM,
                                     self._dev_prompt(task, attempt, prev_error),
-                                    READ_TOOLS + WRITE_TOOLS + self._exec_tools(), self._finish_terminal(), ctx,
-                                    transcript_suffix=f"a{attempt}")
+                                    READ_TOOLS + WRITE_TOOLS + self._exec_tools() + team_tools,
+                                    self._finish_terminal(), ctx, transcript_suffix=f"a{attempt}")
             if res.ok:
                 break
             prev_error = res.error
@@ -850,9 +862,18 @@ class Orchestrator:
                      level="warn")
         if not res or not res.ok:
             self.store.upsert_task(self.run_id, task.id, error=res.error if res else "no result")
+            if self.team is not None and task.id in self.team.members:
+                self.team.finished(task.id, False, res.error if res else "")
+                await self.team.cancel_children(task.id)
             return False
+        await self._collect_leftovers(task.id, self.cfg.roles[task.role].timeout_s)
+        if self.team is not None and task.id in self.team.members:
+            self.team.finished(task.id, True, res.value["summary"])
         self.store.upsert_task(self.run_id, task.id, summary=res.value["summary"])
         sha = await asyncio.to_thread(self.ws.commit_all, path, f"{task.id}: {task.title}\n\n{res.value['summary']}")
+        if sha is None:   # sub-agent merges and work-in-progress commits are changes too
+            head = await asyncio.to_thread(self.ws.head, path)
+            sha = head if head != start_sha else None
         if sha is None:
             self.log("task", "agent finished without changing any files", task_key=task.id, level="warn")
             await asyncio.to_thread(self.ws.remove_worktree, path)
@@ -877,6 +898,164 @@ class Orchestrator:
             self.store.upsert_task(self.run_id, task.id, model=strong)
             why = f"attempt {attempt}" if attempt > 1 else f"repair cycle {cycle}"
             self.log("task", f"escalating from {rc.model} to {strong} ({why})", task_key=task.id, role=task.role)
+
+    # ================================================================ swarm topology
+    def _uses_pi(self, role: str) -> bool:
+        rc = self.cfg.roles.get(role)
+        return bool(rc and rc.runtime == "pi" and getattr(self, "sandbox", None) is not None)
+
+    def _make_team(self, tasks: list[Task], cycle: int) -> topology.Team | None:
+        """Who may message whom (and who may start sub-agents) in this cycle; None = orchestrated."""
+        t = self.cfg.topology
+        if t.shape == "orchestrated":
+            return None
+        team = topology.Team(
+            t.shape, tasks, link_by=t.link_by, role_links=t.role_links, max_messages=t.max_messages_per_agent,
+            max_chars=t.max_message_chars, max_depth=t.max_depth, max_children=t.max_children,
+            max_subagents=t.max_subagents,
+            on_event=lambda kind, msg, data: self.log(kind, msg, data=data,
+                                                      task_key=data.get("from") or data.get("parent")))
+        team.spawn = lambda parent, title, desc, files: self._spawn_subagent(team, parent, title, desc, files)
+        team.collect = lambda parent, ids, timeout: self._collect_subagents(team, parent, ids, timeout)
+        info = team.summary()
+        links = "; ".join(" <-> ".join(e) for e in info["links"]) or "none yet"
+        self.log("topology", f"cycle {cycle}: {t.shape} topology over {len(tasks)} task(s); links: {links}",
+                 data=info)
+        return team
+
+    def _attach_team(self, ctx: ToolContext, key: str, path: Path, branch: str, role: str, cycle: int,
+                     team: topology.Team | None = None) -> list[str]:
+        """Give an agent its seat in the team; returns the team tools it may use."""
+        team = team or self.team
+        if team is None or key not in team.members:
+            return []
+        ctx.team, ctx.team_key = team, key
+        self._team_seats[key] = {"path": path, "branch": branch, "role": role, "cycle": cycle}
+        team.started(key)
+        tools = list(MESSAGE_TOOLS)
+        if team.delegation and team.members[key].depth < team.max_depth:
+            tools += DELEGATE_TOOLS
+        return tools
+
+    async def _spawn_subagent(self, team: topology.Team, parent: str, title: str, description: str,
+                              files: list[str]) -> str:
+        """Hierarchy: start a sub-agent on a copy of the parent's current work. Runs in the background."""
+        seat = self._team_seats.get(parent)
+        if seat is None:
+            raise topology.TopologyError("this agent has no seat in the team")
+        key = f"{parent}-s{len(team.members[parent].children) + 1}"
+        child = team.add_child(parent, key, title, seat["role"])   # checks depth and count limits
+        try:
+            await asyncio.to_thread(self.ws.commit_all, seat["path"], f"{parent}: work in progress before starting {key}")
+            cpath, cbranch = await asyncio.to_thread(self.ws.create_worktree, key, seat["branch"])
+        except (GitError, OSError) as e:
+            team.finished(key, False, str(e))
+            team.members[parent].merged.add(key)
+            raise topology.TopologyError(f"could not start the sub-agent: {e}") from e
+        self.store.upsert_task(self.run_id, key, cycle=seat["cycle"], kind="subagent", title=title,
+                               description=f"Sub-agent of {parent}.\n\n{description}", role=seat["role"],
+                               model=self.cfg.roles[seat["role"]].model, depends_on=[],
+                               acceptance_criteria=[], expected_files=files, branch=cbranch, worktree=str(cpath),
+                               state=TaskState.RUNNING.value, started_at=time.time())
+        team.members[parent].child_runs[key] = asyncio.create_task(
+            self._run_subagent(team, child, description, files, cpath, cbranch, seat["cycle"]))
+        return key
+
+    def _subagent_prompt(self, team: topology.Team, child: topology.Member, description: str, files: list[str]) -> str:
+        parent = team.members.get(child.parent or "")
+        parts = [
+            prompts.render_issue(self.issue.title, self.issue.body),
+            f"You are a sub-agent of {child.parent}" + (f" ({parent.title})" if parent else "") + ". It handed you "
+            "one part of its task; it keeps working on the rest, and your work is merged into its copy when "
+            "you finish. Only do the part below.",
+            f"## Your task {child.key}: {child.title}\n{description}",
+            "Expected files: " + (", ".join(files) or "(not specified)"),
+            self.knowledge_dev_block or "",
+            topology.team_brief(team, child.key, pi=self._uses_pi(child.role)),
+            self._test_hint(),
+        ]
+        return "\n\n".join(p for p in parts if p)
+
+    async def _run_subagent(self, team: topology.Team, child: topology.Member, description: str, files: list[str],
+                            path: Path, branch: str, cycle: int) -> dict:
+        key, role = child.key, child.role
+        try:
+            await self._ensure_deps(path, key)
+            ctx = ToolContext(workspace=path, sandbox=self.sandbox, installer=self._tool_installer(),
+                              command_timeout_s=self.cfg.sandbox.command_timeout_s,
+                              artifacts_dir=self.artifacts / f"task-{key}",
+                              test_command=self.cfg.project.test_command, base_sha=self.ws.base_sha)
+            tools = self._attach_team(ctx, key, path, branch, role, cycle, team)
+            self.log("task", f"sub-agent of {child.parent} on branch {branch}", task_key=key, role=role)
+            res = await self._agent(role, key, prompts.DEVELOPER_SYSTEM, self._subagent_prompt(team, child, description, files),
+                                    READ_TOOLS + WRITE_TOOLS + self._exec_tools() + tools, self._finish_terminal(),
+                                    ctx, max_steps=self.cfg.topology.subagent_max_steps)
+            if res.ok:
+                await self._collect_leftovers(key, self.cfg.roles[role].timeout_s, team)
+                summary = res.value["summary"]
+                await asyncio.to_thread(self.ws.commit_all, path, f"{key}: {child.title}\n\n{summary}")
+                ok, why = True, None
+            else:
+                summary, ok, why = res.error or "", False, res.error or "sub-agent failed"
+                await team.cancel_children(key)
+        except RunAborted as e:
+            summary, ok, why = str(e), False, str(e)
+        except (GitError, OSError) as e:
+            summary, ok, why = f"{type(e).__name__}: {e}", False, f"{type(e).__name__}: {e}"
+        team.finished(key, ok, summary)
+        self.store.upsert_task(self.run_id, key, summary=summary if ok else None, error=why, ended_at=time.time(),
+                               state=TaskState.SUCCEEDED.value if ok else TaskState.FAILED.value)
+        self.log("task", f"sub-agent {'finished' if ok else 'failed'}: {summary[:200]}", task_key=key, role=role,
+                 level="info" if ok else "warn")
+        return {"ok": ok, "summary": summary, "branch": branch, "path": path}
+
+    async def _collect_subagents(self, team: topology.Team, parent: str, ids: list[str], timeout_s: float) -> str:
+        """Wait for sub-agents, merge finished ones into the parent's worktree, report their hand-offs."""
+        seat = self._team_seats.get(parent)
+        if seat is None:
+            raise topology.TopologyError("this agent has no seat in the team")
+        runs = {k: team.members[parent].child_runs[k] for k in ids if k in team.members[parent].child_runs}
+        if runs:
+            await asyncio.wait(list(runs.values()), timeout=timeout_s)
+        lines = []
+        for k in ids:
+            run = runs.get(k)
+            if run is None or not run.done():
+                lines.append(f"{k}: still working (call wait_for_subagents again later)")
+                continue
+            team.members[parent].merged.add(k)
+            if run.cancelled():
+                lines.append(f"{k}: stopped before it finished; nothing was merged. Do this part yourself.")
+                continue
+            out = run.result()
+            if not out["ok"]:
+                lines.append(f"{k}: failed ({out['summary'][:300]}); nothing was merged. Do this part yourself.")
+                continue
+            mr = await asyncio.to_thread(self.ws.merge_into_worktree, seat["path"], out["branch"],
+                                         f"Merge sub-agent {k}: {team.members[k].title}")
+            if mr.ok:
+                await asyncio.to_thread(self.ws.remove_worktree, out["path"])
+                self.store.upsert_task(self.run_id, k, state=TaskState.INTEGRATED.value)
+                self.log("integrate", f"merged sub-agent {k} into {parent}", task_key=k)
+                lines.append(f"{k}: merged into your copy. Hand-off: {out['summary']}")
+            else:
+                self.log("integrate", f"sub-agent {k} conflicts with {parent} in {mr.conflicts}", task_key=k,
+                         level="warn")
+                lines.append(f"{k}: its work conflicts with yours in {', '.join(mr.conflicts) or 'some files'}, so it "
+                             f"was NOT merged. Its hand-off: {out['summary']}. Redo that part yourself.")
+        return "\n".join(lines)
+
+    async def _collect_leftovers(self, key: str, timeout_s: float, team: topology.Team | None = None) -> None:
+        """An agent finished with sub-agents still unmerged: wait for them and merge, so no work is lost."""
+        team = team or self.team
+        if team is None or key not in team.members or not team.members[key].children:
+            return
+        left = team.outstanding(key)
+        if not left:
+            return
+        self.log("topology", f"waiting for {len(left)} sub-agent(s) before finishing: {', '.join(left)}", task_key=key)
+        report = await self._collect_subagents(team, key, left, timeout_s)
+        self.log("topology", report[:1000], task_key=key)
 
     async def _integrate(self, task: Task, branch: str) -> bool:
         async with self._integration_lock:
@@ -1821,7 +2000,8 @@ class Orchestrator:
         self.log("agent", msg, task_key=key, role=role, data=data)
 
     async def _agent(self, role: str, key: str, system: str, user: str, tools: list[str],
-                     terminal: TerminalTool, ctx: ToolContext, transcript_suffix: str = "") -> AgentResult:
+                     terminal: TerminalTool, ctx: ToolContext, transcript_suffix: str = "",
+                     max_steps: int | None = None) -> AgentResult:
         rc = self.cfg.roles[role]
         name = f"{key}-{role}" + (f"-{transcript_suffix}" if transcript_suffix else "")
         use_pi = rc.runtime == "pi" and terminal.name == "finish" and ctx.sandbox is not None
@@ -1832,7 +2012,7 @@ class Orchestrator:
             system = system + "\n\nAdditional guidance for this role:\n" + extra
         spec = AgentSpec(
             role=role, task_key=key, system_prompt=system, user_prompt=user, tools=tools,
-            terminal=terminal, ctx=ctx, max_steps=rc.max_steps, timeout_s=rc.timeout_s,
+            terminal=terminal, ctx=ctx, max_steps=max_steps or rc.max_steps, timeout_s=rc.timeout_s,
             transcript_path=self.run_dir / "transcripts" / f"{name}.jsonl",
             should_cancel=self._should_cancel,
             on_event=lambda kind, msg, data: self._agent_event(kind, msg, data, key, role, ctx))

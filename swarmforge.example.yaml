@@ -216,6 +216,16 @@ pi:
 # Where clones, worktrees, transcripts, logs and the SQLite DB live.
 workdir: ~/.swarmforge
 
+topology:                     # how coding agents talk to each other (docs/TOPOLOGIES.md)
+  shape: orchestrated         # orchestrated (agents never message) | peers | hierarchy | network
+  max_messages_per_agent: 20
+  max_message_chars: 2000
+  max_depth: 2                # hierarchy: levels of sub-agents below a planned task
+  max_children: 3             # hierarchy: sub-agents one agent may start
+  max_subagents: 8            # hierarchy: sub-agents per repair cycle
+  link_by: [dependencies, files]   # network: dependencies | files | folders | roles
+  role_links: []              # network with link_by: roles, e.g. [[developer_backend, developer_frontend]]
+
 # Merge the swarm's pull requests without waiting for you (off by default). Small clean changes merge
 # at once; larger ones, open [major] findings and core files (protected_paths in swarmforge.project.yml)
 # go to the judge model. Conflicts are resolved against the latest base and re-tested. A held PR gets

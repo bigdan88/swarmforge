@@ -36,7 +36,8 @@ SF_BIN = ".swarmforge/bin"                   # the `sf` command (SwarmForge tool
 # SwarmForge tools offered to Pi developers through `sf` (Pi has its own read/write/edit/bash)
 SF_TOOLS = ("start_process", "read_process_output", "stop_process", "browse", "check_code", "run_tests",
             "outline", "find_symbol", "git_changes", "git_history", "http_request", "format_code",
-            "list_packages", "edit_lines", "apply_patch", "load_skill", "list_skills")
+            "list_packages", "edit_lines", "apply_patch", "load_skill", "list_skills",
+            "list_teammates", "send_message", "read_messages", "delegate", "wait_for_subagents")
 
 
 def _refresh_changed_files(ctx) -> None:
@@ -212,6 +213,9 @@ class ModelRelay:
             out, ok = f"ERROR: bad arguments for {name}: {e}", False
         except (OSError, UnicodeError, RuntimeError, ValueError) as e:
             out, ok = f"ERROR: {type(e).__name__}: {e}", False
+        team = getattr(agent.ctx, "team", None)
+        if team is not None and agent.ctx.team_key:
+            out = str(out) + team.unread_note(agent.ctx.team_key)
         agent.sf_calls.append((name, round(time.time() - start, 2), ok))
         self._tx(agent, {"type": "tool", "name": f"sf {name}", "args": json.dumps(args)[:4000],
                          "output": str(out)[:8000]})

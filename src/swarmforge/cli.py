@@ -44,6 +44,8 @@ def cmd_run(args, cfg) -> int:
         cfg.limits.budget_usd = args.budget
     if args.max_runtime_hours is not None:
         cfg.limits.max_runtime_s = int(args.max_runtime_hours * 3600)
+    if getattr(args, "topology", None):
+        cfg.topology.shape = args.topology
     mode = "yes" if args.yes else args.approval
     holder = {}
 
@@ -647,6 +649,8 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--role", help="developer role for --single (default: first developer role)")
     r.add_argument("--max-cycles", type=int, help="override limits.max_repair_cycles")
     r.add_argument("--budget", type=float, help="override limits.budget_usd")
+    r.add_argument("--topology", choices=["orchestrated", "peers", "hierarchy", "network"],
+                   help="override topology.shape: how coding agents talk to each other (docs/TOPOLOGIES.md)")
     r.set_defaults(fn=cmd_run)
 
     s = sub.add_parser("runs", help="list recent runs")

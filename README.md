@@ -188,6 +188,19 @@ Built-in sessions use `sandbox.network` (default `none`); tools sharing a Pi ses
   whenever a run failed, needed repairs or had problems; failed runs also get a post-mortem note; and
   every run gets a run-log note containing its request and summary.
 
+## Swarm topologies (how agents talk to each other)
+
+By default coding agents never message each other: the orchestrator hands out tasks and merges the
+results. Set `topology.shape` (or pass `--topology` to `swarmforge run`) to change that:
+
+* `peers`: every coding agent in a cycle can message every other one to agree interfaces.
+* `hierarchy`: an agent can hand parts of its task to sub-agents, which work on a copy of its code
+  and are merged back into it; messages go between parent and child only.
+* `network`: agents only reach the teammates they are linked to, by dependencies, shared files or
+  folders, or role pairs.
+
+Messages, links and sub-agents are recorded in the run's events. See [swarm topologies](docs/TOPOLOGIES.md).
+
 ## Hand issues over with a label (`swarmforge watch`)
 
 List repositories under `watch: repos:` in `swarmforge.yaml`, then run `swarmforge watch` (leave it

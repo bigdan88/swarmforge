@@ -31,6 +31,7 @@ issue URL ─▶ CLI ─▶ Orchestrator (state machine, gates) ──▶ SQLite
 | `effective_config.py` / `team_profile.py` | Allow-listed operational export and validated team profiles. |
 | `evaluation.py` | Repeated pinned comparisons, persisted progress and total spend stop. |
 | `agent/pi_runtime.py` | Optional Pi developer harness inside the sandbox, using a host model relay for metering, fallbacks and role limits; `sf` exposes SwarmForge tools. |
+| `topology.py` / `agent/teamtools.py` | Optional swarm topologies: who may message whom (peers, network links) and sub-agent delegation (hierarchy). The orchestrator still commits and merges; see [TOPOLOGIES.md](TOPOLOGIES.md). |
 | `agent/tools.py` | Agent tools. File tools are confined to the worktree (no absolute paths, no `..`, no `.git`). `run_command` goes through the sandbox. Each role gets a subset. |
 | `sandbox.py` | `DockerSandbox` (default) and `LocalSandbox` (explicit opt-in). |
 | `workspace.py` | Git: clone, integration branch, per-task worktrees + leases, commits, serialized merges, conflict detection and the conflict-resolution worktree flow. |

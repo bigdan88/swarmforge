@@ -218,6 +218,9 @@ async def run_agent(llm: LLMClient, spec: AgentSpec) -> AgentResult:
                 log("tool_result", name, {"name": name, "args": args, "output": out})
                 tx({"type": "tool", "name": name, "args": tc["function"]["arguments"][:4000],
                     "output": out[:8000]})
+            team = getattr(spec.ctx, "team", None)
+            if team is not None and spec.ctx.team_key and messages[-1]["role"] == "tool":
+                messages[-1]["content"] += team.unread_note(spec.ctx.team_key)
             # budget reminders so agents wrap up before the hard limit
             remaining = deadline - time.time()
             steps_left = spec.max_steps - step
