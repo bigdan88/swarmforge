@@ -39,6 +39,7 @@ def effective_config(cfg: Config) -> dict:
         "sandbox": {"mode": cfg.sandbox.mode, "image": cfg.sandbox.image,
                     "network": cfg.sandbox.network},
         "pi": {"network": cfg.pi.network, "relay_host": cfg.pi.relay_host},
+        "topology": asdict(cfg.topology),
         "review": asdict(cfg.review),
         "github": {"require_push_approval": cfg.github.require_push_approval,
                    "create_pr": cfg.github.create_pr, "branch_prefix": cfg.github.branch_prefix},
@@ -51,4 +52,5 @@ def effective_config(cfg: Config) -> dict:
 def policy_summary(cfg: Config) -> str:
     return (f"scheduling={cfg.limits.same_repo}; sandbox={cfg.sandbox.mode}/{cfg.sandbox.network}; "
             f"Pi network={cfg.pi.network}; push approval={cfg.github.require_push_approval}; "
-            f"blocking={','.join(cfg.review.blocking_severities)}; auto-merge={cfg.auto_merge.enabled}")
+            f"blocking={','.join(cfg.review.blocking_severities)}; auto-merge={cfg.auto_merge.enabled}; "
+            f"topology={cfg.topology.shape}")

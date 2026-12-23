@@ -274,6 +274,21 @@ class GitWorkspace:
             git(self.repo, "merge", "--abort", check=False)
             return MergeResult(ok=False, conflicts=conflicts, message=out.strip())
 
+    def merge_into_worktree(self, path: Path, branch: str, message: str) -> MergeResult:
+        """Merge `branch` into the branch checked out at `path` (a sub-agent's work into its parent's).
+
+        The worktree's own uncommitted changes are committed first, so the merge never discards
+        them. A conflict aborts the merge and leaves the worktree as it was."""
+        self.commit_all(path, "Work in progress before merging a sub-agent")
+        with self._lock:
+            rc, out = git_rc(path, "merge", "--no-ff", "--no-edit", "-m", message, branch)
+            if rc == 0:
+                return MergeResult(ok=True, sha=self.head(path), message=out.strip())
+            conflicts = [l for l in git(path, "diff", "--name-only", "--diff-filter=U",
+                                        check=False).splitlines() if l.strip()]
+            git(path, "merge", "--abort", check=False)
+            return MergeResult(ok=False, conflicts=conflicts, message=out.strip())
+
     def start_conflict_resolution(self, key: str, branch: str) -> tuple[Path, str, list[str]]:
         """Worktree at integration HEAD with `branch` merged in, conflict markers left in place."""
         path, res_branch = self.create_worktree(key)

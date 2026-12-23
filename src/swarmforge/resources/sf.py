@@ -23,6 +23,11 @@
   sf packages [MODULE]                          installed packages / where a module comes from
   sf edit PATH --lines A-B --text '...'   targeted line-range edit (1-based, inclusive; atomic)
   sf patch PATH '<hunks JSON or unified diff>'   anchored hunks / diff; '-' or no arg reads stdin
+  sf team                                       teammates you can message (team topologies only)
+  sf msg TO[,TO...] TEXT                        message linked teammates (TO = an id, or all)
+  sf inbox                                      read new messages from teammates
+  sf delegate TITLE [--files F...] -- DESCRIPTION   hierarchy topology: start a sub-agent on a part
+  sf wait [IDS...] [--timeout S]                hierarchy topology: wait for sub-agents, merge their work
   sf skills                                     list available skills/playbooks
   sf skill NAME                                 print a knowledge-base playbook (reusable lesson)
   sf search QUERY... [--n N]                    search the internet: titles, URLs, snippets
@@ -266,6 +271,34 @@ def parse(argv):
         return "fetch_url", a
     if cmd == "packages":
         return "list_packages", ({"name": rest[0]} if rest else {})
+    if cmd == "team":
+        return "list_teammates", {}
+    if cmd == "inbox":
+        return "read_messages", {}
+    if cmd == "msg":
+        if len(rest) < 2:
+            raise Usage("sf msg TO[,TO...] TEXT  (TO = a teammate id, or all)")
+        to = [t for t in rest[0].split(",") if t]
+        return "send_message", {"to": to if len(to) > 1 else to[0], "text": " ".join(rest[1:])}
+    if cmd == "delegate":
+        if "--" not in rest:
+            raise Usage("sf delegate TITLE [--files F...] -- DESCRIPTION")
+        k = rest.index("--")
+        opts, desc = rest[:k], " ".join(rest[k + 1:])
+        if not opts or opts[0].startswith("--") or not desc:
+            raise Usage("sf delegate TITLE [--files F...] -- DESCRIPTION")
+        a = {"title": opts[0], "description": desc}
+        if "--files" in opts:
+            a["expected_files"] = [f for f in opts[opts.index("--files") + 1:] if not f.startswith("--")]
+        return "delegate", a
+    if cmd == "wait":
+        ids = [r for r in rest if not r.startswith("--")]
+        if "--timeout" in rest:
+            a["timeout_s"] = int(_take(rest, rest.index("--timeout"), "--timeout"))
+            ids = [r for r in ids if r != str(a["timeout_s"])]
+        if ids:
+            a["ids"] = ids
+        return "wait_for_subagents", a
     if cmd == "skills":
         return "list_skills", {}
     if cmd == "skill":

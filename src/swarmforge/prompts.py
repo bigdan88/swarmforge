@@ -80,6 +80,20 @@ Planning guidelines:
 When finished exploring, call `submit_plan` with the plan. If it is rejected, fix the listed problems.
 """
 
+TOPOLOGY_CHOICE = """\
+## Team topology (your choice)
+Also choose how the developer agents will talk to each other while they work: add
+`"topology": {"shape": ..., "reason": ...}` to submit_plan, with a one-sentence reason.
+- orchestrated: agents work alone and only see each other's merged code. Best for one task or
+  independent tasks; the cheapest and most predictable.
+- peers: every agent can message every other one. Best for 2-4 tasks that must agree on shared
+  interfaces while they are built.
+- hierarchy: each agent may hand clearly separable parts of its task to sub-agents that work on a
+  copy of its code. Best when one or two tasks are large and split naturally.
+- network: agents can only message the tasks they depend on or share files with. Best for larger
+  plans where only some pairs of tasks are coupled.
+If unsure, choose orchestrated."""
+
 FIX_PLANNER_SYSTEM = SECURITY_PREAMBLE + PRODUCT_VERIFICATION_GUIDANCE + """
 You are the Engineering Manager / Planner. The team's implementation was tested and reviewed and
 problems were found. Create a small set of CORRECTIVE tasks that fix every listed test failure and

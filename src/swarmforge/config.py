@@ -83,6 +83,34 @@ class Limits:
     tester_with_developers: bool = False   # experimental: acceptance tests are written while developers code
 
 
+TOPOLOGY_SHAPES = ("auto", "orchestrated", "peers", "hierarchy", "network")
+NETWORK_LINKS = ("dependencies", "files", "folders", "roles")
+
+
+@dataclass
+class TopologyConfig:
+    """How coding agents talk to each other while they work (see docs/TOPOLOGIES.md).
+
+    auto (default): the planner picks one of the four shapes below for each run, with a reason; if it
+    gives none (or the run has no planner) the run is orchestrated. Any other value overrides the planner.
+    orchestrated: the behaviour before topologies; agents never message each other, the orchestrator relays plans
+    and merged code. peers: every coding agent of a cycle can message every other one. hierarchy:
+    an agent can hand parts of its task to sub-agents, which can do the same, and messages only go
+    between a parent and its children. network: agents can only message the teammates they are
+    linked to (by dependencies, shared files or folders, or role pairs)."""
+    shape: str = "auto"
+    max_messages_per_agent: int = 20   # messages one agent may send
+    max_message_chars: int = 2000
+    # hierarchy
+    max_depth: int = 2                 # levels of sub-agents below a planned task
+    max_children: int = 3              # sub-agents one agent may start
+    max_subagents: int = 8             # sub-agents in one repair cycle, across every planned task
+    subagent_max_steps: int | None = None   # default: the role's own max_steps
+    # network
+    link_by: list = field(default_factory=lambda: ["dependencies", "files"])
+    role_links: list = field(default_factory=list)   # [[role_a, role_b], ...] with link_by: roles
+
+
 @dataclass
 class SandboxConfig:
     mode: str = "docker"  # docker | local
@@ -289,6 +317,7 @@ class Config:
     watch: WatchConfig = field(default_factory=WatchConfig)
     auto_merge: AutoMergeConfig = field(default_factory=AutoMergeConfig)
     pi: PiConfig = field(default_factory=PiConfig)
+    topology: TopologyConfig = field(default_factory=TopologyConfig)
     reasoning_effort: str | None = None          # default thinking level for every role (none|low|medium|high)
     vision_models: list[str] = field(default_factory=list)  # models that accept image blocks (exact or substring match)
     visual_role: str = "designer"                # role that reviews screenshots of UI changes (skipped if absent)
@@ -380,6 +409,7 @@ def parse_config(raw: dict, source_path: Path | None = None) -> Config:
         watch=_build(WatchConfig, raw.get("watch"), "watch"),
         auto_merge=_build(AutoMergeConfig, raw.get("auto_merge"), "auto_merge"),
         pi=_build(PiConfig, raw.get("pi"), "pi"),
+        topology=_build(TopologyConfig, raw.get("topology"), "topology"),
         active_variant=(str(raw["active_variant"]) if raw.get("active_variant") else None),
         reasoning_effort=(str(raw["reasoning_effort"]) if raw.get("reasoning_effort") else None),
         vision_models=[str(m) for m in (raw.get("vision_models") or [])],
@@ -414,6 +444,7 @@ def validate_config(cfg: Config) -> None:
             raise ConfigError(f"roles.{n}.runtime must be 'builtin' or 'pi'")
     if cfg.limits.same_repo not in ("coordinate", "serial", "parallel"):
         raise ConfigError("limits.same_repo must be coordinate, serial or parallel")
+    validate_topology(cfg)
     if cfg.pi.network not in ("bridge", "none"):
         raise ConfigError("pi.network must be 'bridge' (needed to reach the model relay) or 'none'")
     lim = cfg.limits
@@ -470,6 +501,32 @@ def validate_config(cfg: Config) -> None:
                     "An implementation model must not approve its own work; pick a different "
                     "reviewer model or set review.allow_same_model_review: true explicitly."
                 )
+
+
+def validate_topology(cfg: Config) -> None:
+    t = cfg.topology
+    if t.shape not in TOPOLOGY_SHAPES:
+        raise ConfigError(f"topology.shape must be one of {', '.join(TOPOLOGY_SHAPES)}")
+    for name in ("max_messages_per_agent", "max_message_chars", "max_children", "max_subagents"):
+        v = getattr(t, name)
+        if not isinstance(v, int) or isinstance(v, bool) or v < 0:
+            raise ConfigError(f"topology.{name} must be a whole number >= 0")
+    if not isinstance(t.max_depth, int) or not 1 <= t.max_depth <= 4:
+        raise ConfigError("topology.max_depth must be between 1 and 4")
+    if t.subagent_max_steps is not None and (not isinstance(t.subagent_max_steps, int) or t.subagent_max_steps < 1):
+        raise ConfigError("topology.subagent_max_steps must be a whole number >= 1 or null")
+    if not isinstance(t.link_by, list) or not set(t.link_by) <= set(NETWORK_LINKS):
+        raise ConfigError(f"topology.link_by must be a list drawn from {', '.join(NETWORK_LINKS)}")
+    if not isinstance(t.role_links, list):
+        raise ConfigError("topology.role_links must be a list of [role_a, role_b] pairs")
+    for pair in t.role_links:
+        if not (isinstance(pair, (list, tuple)) and len(pair) == 2 and all(isinstance(r, str) for r in pair)):
+            raise ConfigError("topology.role_links must be a list of [role_a, role_b] pairs")
+        unknown = [r for r in pair if r not in cfg.developer_roles]
+        if unknown:
+            raise ConfigError(f"topology.role_links names {unknown}, which are not developer_roles")
+    if "roles" in t.link_by and not t.role_links:
+        raise ConfigError("topology.link_by includes 'roles' but topology.role_links is empty")
 
 
 def load_dotenv(path: Path) -> None:

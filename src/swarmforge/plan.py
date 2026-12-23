@@ -6,6 +6,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,31}$")
+TEAM_SHAPES = ("orchestrated", "peers", "hierarchy", "network")   # see topology.py
 
 PLAN_JSON_SCHEMA: dict = {
     "type": "object",
@@ -19,6 +20,12 @@ PLAN_JSON_SCHEMA: dict = {
                       "properties": {"id": {"type": "string"}, "text": {"type": "string"},
                                      "requirement_id": {"type": ["string", "null"]},
                                      "evidence_level": {"type": "string", "enum": ["unit", "integration", "product"]}}},
+        },
+        "topology": {
+            "type": "object",
+            "description": "How the developer agents talk to each other while they work (when asked to choose).",
+            "properties": {"shape": {"type": "string", "enum": list(TEAM_SHAPES)},
+                           "reason": {"type": "string", "description": "One sentence: why this shape fits."}},
         },
         "verification_checks": {"type": "array", "description": "Frozen real application checks. Each has id, criteria (AC or requirement IDs), level (integration/product), preflight, fixtures, timeout_s and steps. Steps execute command.argv and assert real file/json/sqlite/http/browser outputs; see docs/PRODUCT_VERIFICATION.md.", "items": {"type": "object"}},
         "tasks": {
@@ -68,6 +75,8 @@ class Plan:
     tasks: list[Task]
     acceptance_criteria: list[Criterion] = field(default_factory=list)
     verification_checks: list[dict] = field(default_factory=list)
+    topology: str | None = None       # the planner's choice of team shape, if it made one
+    topology_reason: str = ""
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -160,6 +169,17 @@ def validate_plan(data: Any, developer_roles: list[str], max_tasks: int,
         errors.append(str(exc))
         verification_checks = []
 
+    topology, topology_reason = None, ""
+    raw_topo = data.get("topology")
+    if isinstance(raw_topo, str):
+        raw_topo = {"shape": raw_topo}
+    if raw_topo is not None:
+        if not isinstance(raw_topo, dict) or raw_topo.get("shape") not in TEAM_SHAPES:
+            errors.append(f"topology.shape must be one of {', '.join(TEAM_SHAPES)}")
+        else:
+            topology = raw_topo["shape"]
+            topology_reason = str(raw_topo.get("reason") or "").strip()[:500]
+
     tasks: list[Task] = []
     seen: set[str] = set()
     for i, t in enumerate(raw_tasks):
@@ -205,7 +225,8 @@ def validate_plan(data: Any, developer_roles: list[str], max_tasks: int,
     if errors:
         raise PlanValidationError(errors)
     return auto_split_plan(Plan(summary=summary.strip(), tasks=tasks, acceptance_criteria=criteria,
-                               verification_checks=verification_checks))
+                                topology=topology, topology_reason=topology_reason,
+                                verification_checks=verification_checks))
 
 
 # ------------------------------------------------------- auto-split post-pass

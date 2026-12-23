@@ -38,6 +38,8 @@ class ToolContext:
     test_command: str = "python -m pytest -q"                     # base command used by run_tests
     base_sha: str | None = None                                  # run's base commit for git_changes
     research_counts: dict[str, int] = field(default_factory=dict)  # web_search/fetch_url calls so far
+    team: Any = None                                             # topology.Team (messages, sub-agents)
+    team_key: str | None = None                                  # this agent's id in the team
 
     async def aclose(self) -> None:
         """Stop every process and the sandbox session this agent started."""
@@ -327,6 +329,12 @@ ASYNC_IMPLS.update(RESEARCH_IMPLS)
 
 SYNC_IMPLS["load_skill"] = load_skill
 SYNC_IMPLS["list_skills"] = list_skills
+
+from .teamtools import TEAM_ASYNC, TEAM_SCHEMAS, TEAM_SYNC  # noqa: E402
+
+TOOL_SCHEMAS.update(TEAM_SCHEMAS)
+SYNC_IMPLS.update(TEAM_SYNC)
+ASYNC_IMPLS.update(TEAM_ASYNC)
 
 READ_TOOLS = ["list_files", "read_file", "search"]
 WRITE_TOOLS = ["write_file", "edit_file", "delete_file", "edit_lines", "apply_patch"]
