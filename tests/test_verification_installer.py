@@ -1,5 +1,6 @@
 """Exercise installer state detection with temporary local Git fixtures, no network."""
 import difflib
+import re
 import shutil
 import subprocess
 import sys
@@ -30,6 +31,15 @@ def installation(tmp_path):
     return repo, bundle
 
 
+def output(result) -> str:
+    """stdout + stderr as one line of plain text. PowerShell renders an exception for the console:
+    with colour codes, a `     | ` gutter and wrapping at the console width (80 columns on CI), which
+    can split a message across lines."""
+    text = re.sub(r"\x1b\[[0-9;]*m", "", result.stdout + result.stderr)
+    text = re.sub(r"(?m)^\s*\|\s?", " ", text)
+    return " ".join(text.split())
+
+
 def invoke(installation, run_tests=False):
     repo, bundle = installation
     command = [SHELL, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(bundle / "apply.ps1"),
@@ -48,14 +58,14 @@ def test_installer_handles_fresh_prior_and_current_installations(installation, i
     unrelated = repo / "my-uncommitted-work.txt"
     unrelated.write_text("retain my edits", encoding="utf-8")
     first = invoke(installation)
-    assert first.returncode == 0, first.stdout + first.stderr
+    assert first.returncode == 0, output(first)
     assert message in first.stdout
     assert (repo / "app.txt").read_text() == "fixed\n"
     assert unrelated.read_text() == "retain my edits"
     second = invoke(installation)
-    assert second.returncode == 0, second.stdout + second.stderr
+    assert second.returncode == 0, output(second)
     assert "already installed" in second.stdout
-    assert "patch does not apply" not in second.stdout + second.stderr
+    assert "patch does not apply" not in output(second)
     assert (repo / "app.txt").read_text() == "fixed\n"
 
 
@@ -64,7 +74,7 @@ def test_installer_stops_on_conflicting_edits_without_changing_them(installation
     (repo / "app.txt").write_text("my conflicting edits\n", encoding="utf-8", newline="\n")
     result = invoke(installation)
     assert result.returncode != 0
-    assert "No patch was applied" in result.stdout + result.stderr
+    assert "No patch was applied" in output(result)
     assert (repo / "app.txt").read_text() == "my conflicting edits\n"
 
 
@@ -75,11 +85,11 @@ def test_failed_validation_can_be_retried_without_reapplying_patch(installation)
     # validation fails after patching. A second invocation must only retest.
     first = invoke(installation, run_tests=True)
     assert first.returncode != 0
-    assert "validation failed" in first.stdout + first.stderr
+    assert "validation failed" in output(first)
     assert (repo / "app.txt").read_text() == "fixed\n"
     second = invoke(installation, run_tests=True)
     assert second.returncode != 0
     assert "already installed" in second.stdout
-    assert "validation failed" in second.stdout + second.stderr
-    assert "patch does not apply" not in second.stdout + second.stderr
+    assert "validation failed" in output(second)
+    assert "patch does not apply" not in output(second)
     assert (repo / "app.txt").read_text() == "fixed\n"
