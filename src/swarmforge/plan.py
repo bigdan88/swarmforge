@@ -6,6 +6,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,31}$")
+TEAM_SHAPES = ("orchestrated", "peers", "hierarchy", "network")   # see topology.py
 
 PLAN_JSON_SCHEMA: dict = {
     "type": "object",
@@ -17,6 +18,12 @@ PLAN_JSON_SCHEMA: dict = {
             "description": "Issue-level acceptance criteria that tests must demonstrate.",
             "items": {"type": "object", "required": ["id", "text"],
                       "properties": {"id": {"type": "string"}, "text": {"type": "string"}}},
+        },
+        "topology": {
+            "type": "object",
+            "description": "How the developer agents talk to each other while they work (when asked to choose).",
+            "properties": {"shape": {"type": "string", "enum": list(TEAM_SHAPES)},
+                           "reason": {"type": "string", "description": "One sentence: why this shape fits."}},
         },
         "tasks": {
             "type": "array",
@@ -62,6 +69,8 @@ class Plan:
     summary: str
     tasks: list[Task]
     acceptance_criteria: list[Criterion] = field(default_factory=list)
+    topology: str | None = None       # the planner's choice of team shape, if it made one
+    topology_reason: str = ""
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -139,6 +148,17 @@ def validate_plan(data: Any, developer_roles: list[str], max_tasks: int,
     if require_criteria and not criteria:
         errors.append("acceptance_criteria must list the issue-level criteria (at least one)")
 
+    topology, topology_reason = None, ""
+    raw_topo = data.get("topology")
+    if isinstance(raw_topo, str):
+        raw_topo = {"shape": raw_topo}
+    if raw_topo is not None:
+        if not isinstance(raw_topo, dict) or raw_topo.get("shape") not in TEAM_SHAPES:
+            errors.append(f"topology.shape must be one of {', '.join(TEAM_SHAPES)}")
+        else:
+            topology = raw_topo["shape"]
+            topology_reason = str(raw_topo.get("reason") or "").strip()[:500]
+
     tasks: list[Task] = []
     seen: set[str] = set()
     for i, t in enumerate(raw_tasks):
@@ -183,7 +203,8 @@ def validate_plan(data: Any, developer_roles: list[str], max_tasks: int,
             errors.append(str(e))
     if errors:
         raise PlanValidationError(errors)
-    return auto_split_plan(Plan(summary=summary.strip(), tasks=tasks, acceptance_criteria=criteria))
+    return auto_split_plan(Plan(summary=summary.strip(), tasks=tasks, acceptance_criteria=criteria,
+                                topology=topology, topology_reason=topology_reason))
 
 
 # ------------------------------------------------------- auto-split post-pass

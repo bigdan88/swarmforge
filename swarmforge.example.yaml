@@ -217,7 +217,7 @@ pi:
 workdir: ~/.swarmforge
 
 topology:                     # how coding agents talk to each other (docs/TOPOLOGIES.md)
-  shape: orchestrated         # orchestrated (agents never message) | peers | hierarchy | network
+  shape: auto                 # auto: the planner picks per run | orchestrated | peers | hierarchy | network
   max_messages_per_agent: 20
   max_message_chars: 2000
   max_depth: 2                # hierarchy: levels of sub-agents below a planned task

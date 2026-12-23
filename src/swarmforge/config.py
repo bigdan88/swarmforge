@@ -83,7 +83,7 @@ class Limits:
     tester_with_developers: bool = False   # experimental: acceptance tests are written while developers code
 
 
-TOPOLOGY_SHAPES = ("orchestrated", "peers", "hierarchy", "network")
+TOPOLOGY_SHAPES = ("auto", "orchestrated", "peers", "hierarchy", "network")
 NETWORK_LINKS = ("dependencies", "files", "folders", "roles")
 
 
@@ -91,12 +91,14 @@ NETWORK_LINKS = ("dependencies", "files", "folders", "roles")
 class TopologyConfig:
     """How coding agents talk to each other while they work (see docs/TOPOLOGIES.md).
 
-    orchestrated: today's behaviour; agents never message each other, the orchestrator relays plans
+    auto (default): the planner picks one of the four shapes below for each run, with a reason; if it
+    gives none (or the run has no planner) the run is orchestrated. Any other value overrides the planner.
+    orchestrated: the behaviour before topologies; agents never message each other, the orchestrator relays plans
     and merged code. peers: every coding agent of a cycle can message every other one. hierarchy:
     an agent can hand parts of its task to sub-agents, which can do the same, and messages only go
     between a parent and its children. network: agents can only message the teammates they are
     linked to (by dependencies, shared files or folders, or role pairs)."""
-    shape: str = "orchestrated"
+    shape: str = "auto"
     max_messages_per_agent: int = 20   # messages one agent may send
     max_message_chars: int = 2000
     # hierarchy

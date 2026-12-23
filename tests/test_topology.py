@@ -139,10 +139,10 @@ def test_sf_parses_team_commands():
 
 
 # ------------------------------------------------------------------ config
-def test_config_defaults_to_orchestrated_and_validates(tmp_path, monkeypatch):
+def test_config_defaults_to_planner_choice_and_validates(tmp_path, monkeypatch):
     monkeypatch.setenv("FAKE_KEY", "k")
     raw = base_raw(tmp_path / "w")
-    assert parse_config(raw).topology.shape == "orchestrated"
+    assert parse_config(raw).topology.shape == "auto"
     with pytest.raises(ConfigError, match="topology.shape"):
         parse_config({**raw, "topology": {"shape": "mesh"}})
     with pytest.raises(ConfigError, match="not developer_roles"):
@@ -161,12 +161,16 @@ def _tool_names(body):
     return {t["function"]["name"] for t in body.get("tools") or []}
 
 
-def planner_for(tasks):
+def planner_for(tasks, topology=None, prompts=None):
     def planner(body):
         if "Librarian" in body["messages"][0]["content"] or "post-mortem" in body["messages"][0]["content"]:
             return {"content": "", "tool_calls": [tool_call("submit_notes", {"notes": []})]}
+        if prompts is not None:
+            prompts.append(body["messages"][1]["content"])
         plan = {"summary": "Add notes files.", "acceptance_criteria": [{"id": "AC1", "text": "notes exist"}],
                 "tasks": tasks}
+        if topology:
+            plan["topology"] = topology
         return {"content": "", "tool_calls": [tool_call("submit_plan", plan)]}
     return planner
 
@@ -205,9 +209,9 @@ class Developer:
         return {"content": "", "tool_calls": [tool_call(name, args, f"{key}-{n}")]}
 
 
-async def _run(cfg, sample_repo, tasks, dev):
+async def _run(cfg, sample_repo, tasks, dev, planner=None):
     store = Store(cfg.db_path)
-    fake = FakeProvider({"qwen-fake": planner_for(tasks), "deepseek-fake": dev, "kimi-fake": dev,
+    fake = FakeProvider({"qwen-fake": planner or planner_for(tasks), "deepseek-fake": dev, "kimi-fake": dev,
                          "minimax-fake": fake_tester, "glm-fake": reviewer})
     orch = Orchestrator(cfg, store, echo=None, llm_transport=fake.transport)
     run_id = await orch.execute(issue_file=str(ISSUE), repo=str(sample_repo))
@@ -220,12 +224,52 @@ def _files_on_branch(cfg, run):
     return set(out.stdout.split())
 
 
-async def test_orchestrated_runs_offer_no_team_tools(cfg, sample_repo):
+async def test_without_a_planner_choice_runs_are_orchestrated(cfg, sample_repo):
     dev = Developer({"T1": [("write_file", {"path": "notes/a.md", "content": "a\n"})]})
-    store, run_id = await _run(cfg, sample_repo, [plan_task("T1", ["notes/a.md"])], dev)
+    asked = []
+    tasks = [plan_task("T1", ["notes/a.md"])]
+    store, run_id = await _run(cfg, sample_repo, tasks, dev, planner=planner_for(tasks, prompts=asked))
     assert store.get_run(run_id)["state"] == "COMPLETED"
+    assert "Team topology (your choice)" in asked[0]           # auto: the planner is asked to choose
     assert not set(TEAM_TOOLS) & dev.tools_seen["T1"]
-    assert not any(e["kind"] == "topology" for e in store.events(run_id))
+    topo = [e["message"] for e in store.events(run_id) if e["kind"] == "topology"]
+    assert topo == ["team topology: orchestrated (the planner did not choose one)"]
+
+
+async def test_the_planner_chooses_the_topology(cfg, sample_repo):
+    dev = Developer({"T1": [("list_teammates", {}), ("write_file", {"path": "notes/a.md", "content": "a\n"})],
+                     "T2": [("write_file", {"path": "notes/b.md", "content": "b\n"})]})
+    tasks = [plan_task("T1", ["notes/a.md"]), plan_task("T2", ["notes/b.md"])]
+    choice = {"shape": "peers", "reason": "both notes must use the same heading style"}
+    store, run_id = await _run(cfg, sample_repo, tasks, dev, planner=planner_for(tasks, topology=choice))
+    run = store.get_run(run_id)
+    assert run["state"] == "COMPLETED", run["state_reason"]
+    assert "send_message" in dev.tools_seen["T1"]
+    assert any(e["message"] == "team topology: peers (chosen by the planner: both notes must use the same "
+               "heading style)" for e in store.events(run_id))
+    assert json.loads(run["plan_json"])["topology"] == "peers"
+
+
+async def test_a_configured_shape_overrides_the_planner(cfg, sample_repo):
+    cfg.topology.shape = "orchestrated"
+    dev = Developer({"T1": [("write_file", {"path": "notes/a.md", "content": "a\n"})]})
+    tasks = [plan_task("T1", ["notes/a.md"])]
+    asked = []
+    store, run_id = await _run(cfg, sample_repo, tasks, dev,
+                               planner=planner_for(tasks, topology={"shape": "hierarchy"}, prompts=asked))
+    assert store.get_run(run_id)["state"] == "COMPLETED"
+    assert "Team topology (your choice)" not in asked[0]
+    assert not set(TEAM_TOOLS) & dev.tools_seen["T1"]
+    assert any("orchestrated (set in the configuration)" in e["message"] for e in store.events(run_id))
+
+
+def test_plan_validation_accepts_only_known_topologies():
+    from swarmforge.plan import PlanValidationError, validate_plan
+    base = {"summary": "s", "acceptance_criteria": ["c"], "tasks": [plan_task("T1", ["a.py"])]}
+    assert validate_plan({**base, "topology": {"shape": "network", "reason": "r"}}, ["developer_backend"], 8).topology == "network"
+    assert validate_plan(base, ["developer_backend"], 8).topology is None
+    with pytest.raises(PlanValidationError, match="topology.shape"):
+        validate_plan({**base, "topology": {"shape": "mesh"}}, ["developer_backend"], 8)
 
 
 async def test_peers_message_each_other(cfg, sample_repo):
@@ -258,7 +302,7 @@ async def test_network_only_reaches_linked_teammates(cfg, sample_repo):
     assert store.get_run(run_id)["state"] == "COMPLETED"
     t1 = "\n".join(dev.outputs["T1"])
     assert "ERROR: you are not linked to T3" in t1 and "T2: delivered" in t1
-    topo = next(e for e in store.events(run_id) if e["kind"] == "topology")
+    topo = next(e for e in store.events(run_id) if e["kind"] == "topology" and "links" in e["message"])
     assert "T1 <-> T2" in topo["message"]
 
 

@@ -100,6 +100,7 @@ class Orchestrator:
         self._conflicts_used = 0
         self.team: topology.Team | None = None   # this cycle's coding agents (swarm topology)
         self._team_seats: dict[str, dict] = {}    # agent key -> worktree, branch, role, cycle
+        self.topology_shape = "orchestrated"     # chosen once per run after planning (_choose_topology)
         self._evidence_done = False
         self._evidence_shots: list[dict] = []
         self.run_id: str | None = None
@@ -471,6 +472,7 @@ class Orchestrator:
         self.sm.transition(RunState.PLANNING)
         plan = await self._make_plan(repo_summary)
         self.plan = plan
+        self._choose_topology(plan)
         self.store.update_run(self.run_id, plan_json=json.dumps(plan.to_dict()))
         self.sm.transition(RunState.TASK_VALIDATION)
         self._register_tasks(plan.tasks, cycle=0)
@@ -659,6 +661,7 @@ class Orchestrator:
             f"Maximum number of tasks: {self.cfg.limits.max_tasks}. "
             f"Up to {self.cfg.limits.max_concurrent_agents} tasks can run concurrently.",
             self._peer_note(),
+            prompts.TOPOLOGY_CHOICE if self.cfg.topology.shape == "auto" else "",
             "Explore the repository, then call submit_plan.",
         ])
         last_err = None
@@ -907,10 +910,10 @@ class Orchestrator:
     def _make_team(self, tasks: list[Task], cycle: int) -> topology.Team | None:
         """Who may message whom (and who may start sub-agents) in this cycle; None = orchestrated."""
         t = self.cfg.topology
-        if t.shape == "orchestrated":
+        if self.topology_shape == "orchestrated":
             return None
         team = topology.Team(
-            t.shape, tasks, link_by=t.link_by, role_links=t.role_links, max_messages=t.max_messages_per_agent,
+            self.topology_shape, tasks, link_by=t.link_by, role_links=t.role_links, max_messages=t.max_messages_per_agent,
             max_chars=t.max_message_chars, max_depth=t.max_depth, max_children=t.max_children,
             max_subagents=t.max_subagents,
             on_event=lambda kind, msg, data: self.log(kind, msg, data=data,
@@ -919,9 +922,25 @@ class Orchestrator:
         team.collect = lambda parent, ids, timeout: self._collect_subagents(team, parent, ids, timeout)
         info = team.summary()
         links = "; ".join(" <-> ".join(e) for e in info["links"]) or "none yet"
-        self.log("topology", f"cycle {cycle}: {t.shape} topology over {len(tasks)} task(s); links: {links}",
+        self.log("topology", f"cycle {cycle}: {self.topology_shape} topology over {len(tasks)} task(s); links: {links}",
                  data=info)
         return team
+
+    def _choose_topology(self, plan: Plan) -> None:
+        """Fix the run's team shape once: the configured shape, or with `auto` the planner's choice."""
+        configured = self.cfg.topology.shape
+        if configured != "auto":
+            shape, why = configured, "set in the configuration"
+        elif plan.topology:
+            shape, why = plan.topology, "chosen by the planner" + (f": {plan.topology_reason}" if plan.topology_reason else "")
+        else:
+            shape = "orchestrated"
+            why = ("the planner did not choose one" if self.mode not in ("single", "reviewed")
+                   else f"{self.mode} mode has no planner to choose one")
+        self.topology_shape = shape
+        self.log("topology", f"team topology: {shape} ({why})",
+                 data={"shape": shape, "source": "configuration" if configured != "auto" else "planner",
+                       "reason": plan.topology_reason if configured == "auto" else ""})
 
     def _attach_team(self, ctx: ToolContext, key: str, path: Path, branch: str, role: str, cycle: int,
                      team: topology.Team | None = None) -> list[str]:

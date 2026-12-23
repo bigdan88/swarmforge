@@ -190,8 +190,12 @@ Built-in sessions use `sandbox.network` (default `none`); tools sharing a Pi ses
 
 ## Swarm topologies (how agents talk to each other)
 
-By default coding agents never message each other: the orchestrator hands out tasks and merges the
-results. Set `topology.shape` (or pass `--topology` to `swarmforge run`) to change that:
+Before topologies, coding agents never messaged each other: the orchestrator handed out tasks and
+merged the results. Now the planner picks one of four shapes for each run and logs why
+(`topology.shape: auto`, the default). Set another `topology.shape`, or pass `--topology` to
+`swarmforge run`, to choose it yourself:
+
+* `orchestrated`: agents work alone, as before.
 
 * `peers`: every coding agent in a cycle can message every other one to agree interfaces.
 * `hierarchy`: an agent can hand parts of its task to sub-agents, which work on a copy of its code

@@ -4,9 +4,20 @@ A topology decides how the coding agents in a run talk to each other while they 
 change who plans, tests or reviews, and it never lets a model commit, merge or publish: the
 orchestrator still does all of that, as described in [ARCHITECTURE.md](ARCHITECTURE.md).
 
+## Who chooses
+
+By default the planner chooses. With `shape: auto` (the default) the planner is asked to pick
+one of the four shapes for each run and give a one-sentence reason, as part of `submit_plan`.
+The choice is fixed for the whole run, repair cycles included, and the run's events record it,
+for example `team topology: peers (chosen by the planner: both tasks share the export format)`.
+If the planner gives no choice, or the run has no planner (`--single` and `reviewed` runs), the
+run is orchestrated.
+
+Any other value is a manual override, and the planner is then not asked:
+
 ```yaml
 topology:
-  shape: orchestrated        # orchestrated (default) | peers | hierarchy | network
+  shape: auto                # auto (default: the planner chooses) | orchestrated | peers | hierarchy | network
 ```
 
 or for one run: `swarmforge run ISSUE --topology peers`.
@@ -101,8 +112,9 @@ working.
 
 ## Current limits
 
-* The topology is set in the configuration or per run with `--topology`; the dashboard's New task
-  form and queue items do not offer it yet.
+* A manual override is set in the configuration or per run with `--topology`; the dashboard's New
+  task form and queue items do not offer one yet.
+* Corrective plans in repair cycles keep the run's topology; the planner cannot switch it mid-run.
 * Sub-agents are not drawn in the dashboard's Delegation tab yet; they show in Agents & timeline,
   Transcripts and Events.
 * Conflict-resolution agents, the tester and the reviewer are not part of the team.

@@ -649,8 +649,9 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--role", help="developer role for --single (default: first developer role)")
     r.add_argument("--max-cycles", type=int, help="override limits.max_repair_cycles")
     r.add_argument("--budget", type=float, help="override limits.budget_usd")
-    r.add_argument("--topology", choices=["orchestrated", "peers", "hierarchy", "network"],
-                   help="override topology.shape: how coding agents talk to each other (docs/TOPOLOGIES.md)")
+    r.add_argument("--topology", choices=["auto", "orchestrated", "peers", "hierarchy", "network"],
+                   help="override topology.shape: how coding agents talk to each other; auto lets the "
+                        "planner choose (docs/TOPOLOGIES.md)")
     r.set_defaults(fn=cmd_run)
 
     s = sub.add_parser("runs", help="list recent runs")
