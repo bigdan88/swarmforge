@@ -50,6 +50,10 @@ def parse_issue_url(url: str) -> tuple[str, str, int]:
 
 
 def get_token(cfg: GitHubConfig) -> str | None:
+    from . import accounts
+    if accounts.active():
+        # Shared web app with sign-in: only the signed-in person's own token, never the host's.
+        return accounts.github_token_for(cfg.account_id or accounts.current_account_id())
     tok = os.environ.get(cfg.token_env)
     if tok:
         return tok

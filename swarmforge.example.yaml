@@ -241,3 +241,14 @@ auto_merge:
   major_findings: judge  # PRs with open [major] findings: judge (sees them) | hold
   auto_fix: true         # a held PR gets one fix-up task that continues its code and replaces it
   fix_attempts: 1
+
+# Several people on one server (off by default): everyone signs in with GitHub and gets a separate
+# workspace and their own GitHub access. Needs SWARMFORGE_SECRET_KEY and SWARMFORGE_GITHUB_CLIENT_SECRET
+# in .env and sandbox.mode: docker. Setup and GitHub App settings: docs/ACCOUNTS.md
+auth:
+  enabled: false
+  public_url: ""          # https://swarmforge.example.com
+  github_client_id: ""    # the GitHub App's client ID
+  github_app_slug: ""     # github.com/apps/<slug>, for the "choose repositories" link
+  owner: ""               # your GitHub login: keeps today's workspace, edits settings
+  allowed_logins: []      # invite list

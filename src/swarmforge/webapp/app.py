@@ -30,7 +30,9 @@ WRITE_LIMITS = {"/api/v1/actions": 128000, "/api/v1/chat/uploads": 7_100_000}
 
 
 def create_app(database: Path, assets: Path | None = None, runs_root: Path | None = None, *, config=None, actions=None, demo=False,
-               public_urls=()) -> FastAPI:
+               public_urls=(), account: dict | None = None) -> FastAPI:
+    """One workspace's API. With accounts (webapp/accounts_app.py) each signed-in person gets their own,
+    built from their own database and configuration; `account` is shown to them, never trusted for access."""
     if actions is not None:
         config = config or actions.config
         if actions.store.path.resolve() != database.resolve() or (config is not None and config.db_path.resolve() != database.resolve()):
@@ -105,7 +107,7 @@ def create_app(database: Path, assets: Path | None = None, runs_root: Path | Non
     def browser_session(request: Request):
         payload = {"actions_enabled": actions is not None, "models_enabled": actions is not None and config is not None,
                    "csrf_token": None, "settings": public_settings(config), "demo_mode": demo,
-                   "workspace_id": workspace_id, "instance_id": instance_id}
+                   "workspace_id": workspace_id, "instance_id": instance_id, "account": account}
         response = JSONResponse(payload)
         if actions is not None:
             cookie, token = session.issue(request.cookies.get(session.cookie))
@@ -277,7 +279,10 @@ def create_app(database: Path, assets: Path | None = None, runs_root: Path | Non
 
     @app.get("/api/v1/settings/details")
     def settings_view():
-        return settings_details(config)
+        details = settings_details(config)
+        if actions is not None and not getattr(actions, "settings_editable", True) and isinstance(details, dict):
+            details["editable"] = False  # signed-in accounts other than the owner can read settings only
+        return details
 
     @app.get("/api/v1/settings/health")
     def settings_health():

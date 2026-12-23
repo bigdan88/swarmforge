@@ -706,6 +706,8 @@ def start_worker(cfg: Config, store: Store, keep_pause: bool = False) -> int | N
     kwargs: dict = {"stdout": log, "stderr": subprocess.STDOUT, "stdin": subprocess.DEVNULL,
                     "cwd": str(cfg.source_path.parent),
                     "env": {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUNBUFFERED": "1"}}
+    if cfg.github.account_id:  # this account's worker: its own workspace and GitHub token only
+        kwargs["env"]["SWARMFORGE_ACCOUNT_ID"] = cfg.github.account_id
     if sys.platform == "win32":
         kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
     else:

@@ -141,7 +141,9 @@ def test_two_retries_of_the_same_item_add_one_copy(cfg, tmp_path):
 # Opening a write transaction by hand bypasses Store.transaction(): helpers inside it commit halfway
 # and nothing stops an external call while the write lock is held. Read snapshots on the web
 # server's own read-only connections ("BEGIN" alone) are fine.
-ALLOWED = {"db.py", "execution.py"}  # the implementation itself, and the fallback for non-Store objects
+# accounts.py keeps sign-in data in its own small database (accounts.db), not the work Store; it holds that
+# write lock across a GitHub token refresh on purpose, because a refresh token can be spent only once.
+ALLOWED = {"db.py", "execution.py", "accounts.py"}  # the implementation itself, and the fallback for non-Store objects
 PATTERNS = [r"BEGIN IMMEDIATE", r"with\s+\w+(\.store)?\.conn\s*:", r"_lock,\s*\w+(\.store)?\.conn\b", r"\.conn\.commit\(\)"]
 
 

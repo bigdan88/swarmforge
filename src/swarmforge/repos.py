@@ -41,6 +41,14 @@ class RepoRef:
 
 
 def normalize_repo(text: str) -> RepoRef:
+    ref = _normalize_repo(text)
+    from . import accounts
+    if accounts.github_only() and not ref.source.startswith("https://github.com/"):
+        raise RepoError("With accounts, runs use GitHub repositories only (owner/name or a github.com link)")
+    return ref
+
+
+def _normalize_repo(text: str) -> RepoRef:
     s = (text or "").strip().strip('"').strip("'").strip()
     if not s:
         raise RepoError("no repository given")

@@ -230,6 +230,9 @@ opening a page, demo use or a development handoff.
 
 ## Authorization and recovery
 
+To share one server with several people, each signing in with GitHub and working in a separate
+workspace with their own GitHub access, see [accounts](ACCOUNTS.md).
+
 The launcher binds only `127.0.0.1`. Host checks reject untrusted hosts; foreign Origin and cross-site
 API requests are rejected. There is no remote-access mode. Keep this service on loopback.
 API responses are uncached and carry a same-origin resource policy. Public projections exclude

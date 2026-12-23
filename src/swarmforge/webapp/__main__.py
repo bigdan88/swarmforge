@@ -85,6 +85,15 @@ def main():
     if args.db is None or args.config is not None:
         from swarmforge.config import load_config
         config = load_config(str(args.config) if args.config else None)
+    if config is not None and config.auth.enabled:
+        # Shared app with GitHub sign-in: one workspace (database, runs, worker) per account.
+        if args.db is not None or args.runs_root is not None:
+            parser.error("With auth.enabled every account has its own database; drop --db and --runs-root")
+        from .accounts_app import AccountsApp
+        if not is_loopback_bind(args.host):
+            print(f"Listening on {args.host}; everyone must sign in with GitHub (auth.allowed_logins).", file=sys.stderr)
+        uvicorn.run(AccountsApp(config), host=args.host, port=args.port)
+        return
     if args.db is None:
         args.db = config.db_path
     if not args.db.is_file():
