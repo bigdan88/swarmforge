@@ -140,10 +140,13 @@ class GitWorkspace:
         git(self.repo, "checkout", "-q", "-b", self.integration_branch)
         self.worktrees_dir.mkdir(exist_ok=True)
 
-    def seed_from(self, other_repo: Path | str, branch: str, git_config: list[str] | None = None) -> str:
+    def seed_from(self, other_repo: Path | str, branch: str, git_config: list[str] | None = None,
+                  base_owned: tuple[str, ...] = ()) -> str:
         """Start the integration branch from another run's result (same repository).
         `other_repo` is that run's clone, or "origin" when only its pushed branch is left.
-        The base branch/sha stay the original ones, so diffs, reviews and PRs cover all the work."""
+        The base branch/sha stay the original ones, so diffs, reviews and PRs cover all the work.
+        Files in `base_owned` (such as a project's living spec, which only the project lead edits on
+        the base branch) never block the reuse: when only they conflict, the base's version wins."""
         with self._lock:
             git(self.repo, *(git_config or []), "fetch", "--quiet", str(other_repo), f"+refs/heads/{branch}:refs/remotes/seed/{branch}")
             seed_sha = git(self.repo, "rev-parse", f"refs/remotes/seed/{branch}").strip()
@@ -157,9 +160,21 @@ class GitWorkspace:
             rc, out = git_rc(self.repo, "merge", "--no-ff", "--no-edit", "-m",
                              f"SwarmForge: update previous result with {self.base_branch} "
                              f"({self.base_sha[:8]})", self.base_sha)
+            self.seed_resolved: list[str] = []
             if rc != 0:
                 conflicts = [c for c in git(self.repo, "diff", "--name-only", "--diff-filter=U",
                                              check=False).splitlines() if c]
+                if conflicts and base_owned and all(c in base_owned for c in conflicts):
+                    for c in conflicts:
+                        if git_rc(self.repo, "cat-file", "-e", f"{self.base_sha}:{c}")[0] == 0:
+                            git(self.repo, "checkout", self.base_sha, "--", c)
+                        else:
+                            git(self.repo, "rm", "-q", "--", c)
+                    rc2, out2 = git_rc(self.repo, "commit", "--no-edit", "-q")
+                    if rc2 == 0:
+                        self.seed_resolved = conflicts
+                        self.seed_updated = True
+                        return self.head(self.repo)
                 git_rc(self.repo, "merge", "--abort")
                 git(self.repo, "reset", "--quiet", "--hard", self.base_sha)
                 raise StaleSeed(

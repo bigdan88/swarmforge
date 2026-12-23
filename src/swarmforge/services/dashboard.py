@@ -198,7 +198,24 @@ class DashboardActions:
                 raise ValueError("Choose approve or decline")
             if args["approved"] and (len(row["question"]) > 4000 or "\0" in row["question"]):
                 raise ValueError("Review the complete approval question in the existing dashboard before approving")
+            reason = args.get("reason")
+            if reason is not None and (not isinstance(reason, str) or len(reason) > 2000):
+                raise ValueError("Keep the reason under 2,000 characters")
+            follow_up = args.get("follow_up", False)
+            if type(follow_up) is not bool or (follow_up and args["approved"]):
+                raise ValueError("A follow-up applies only when declining")
+            if follow_up and not store._one("SELECT id FROM queue_items WHERE run_id=?", (row["run_id"],)):
+                raise ValueError("Only queued tasks can get an automatic follow-up; start a new task instead")
             store.decide_approval(int(target), args["approved"], by="react-dashboard")
+            if not args["approved"]:
+                from ..worklog import owner_said
+                if reason and reason.strip():
+                    owner_said(store, row["run_id"], reason)
+                if follow_up:
+                    from ..runqueue import DECLINE_FOLLOW_UP_KEY
+                    store.kv_set(DECLINE_FOLLOW_UP_KEY + row["run_id"], (reason or "").strip())
+                    return {"message": "Declined. A follow-up that fixes this will be queued as soon as this run stops."}
+                return {"message": "Declined" + (". Your reason is kept for any later attempt." if reason and reason.strip() else "")}
             return {"message": "Approval decision recorded"}
         if operation == "queue_task":
             if self.config is None:
@@ -227,7 +244,7 @@ class DashboardActions:
             if args.get("spending_authorized") is not True:
                 raise ValueError("Explicit spending authorization is required")
             mode = args.get("mode", "swarm")
-            if mode not in ("swarm", "reviewed", "single", "auto"):
+            if mode not in __import__("swarmforge.shapes", fromlist=["MODES"]).MODES:
                 raise ValueError("Unknown workflow")
             def whole(key, low, high):
                 value = args.get(key)
@@ -303,6 +320,59 @@ class DashboardActions:
                     raise ValueError("The approved spec changed. Reload before amending it.")
                 service.amend(store, target, validate(args.get("definition")))
             return {"project_id": target, "message": "Revised specification approved. The project stays paused until you continue."}
+        if operation == "launch_project_changes":
+            if self.config is None or args.get("spending_authorized") is not True:
+                raise ValueError("Approve launching the proposed changes and their budget")
+            extra = args.get("extra_budget", 0)
+            if not isinstance(extra, (int, float)) or isinstance(extra, bool):
+                raise ValueError("Extra budget must be a number")
+            from ..runqueue import RESTART_KEY, worker_pid
+            p = service.launch_discussed_changes(store, target, extra_budget=float(extra),
+                                                 min_budget=max(self.config.projects.min_build_budget_usd, self.config.projects.lead_budget_usd, .5))
+            if self.worker_start is None and worker_pid(store):
+                store.kv_set(RESTART_KEY, "1")
+            return {"project_id": target, "message": f"Changes launched; the lead is planning them (approved budget ${p['budget_usd']:.2f})."
+                    + self._start_authorized_worker()}
+        if operation == "set_project_workflow":
+            from ..projects.store import Projects
+            from ..runqueue import PROJECT_WORKFLOW_KEY
+            if not Projects(store).get(target):
+                raise ValueError("Project not found")
+            from ..shapes import PROJECT_SHAPES, SHAPES
+            workflow = args.get("workflow")
+            if workflow != "team" and workflow not in PROJECT_SHAPES:
+                raise ValueError("Choose team or one of: " + ", ".join(PROJECT_SHAPES))
+            store.kv_set(PROJECT_WORKFLOW_KEY + target, None if workflow == "team" else workflow)
+            return {"project_id": target, "message": "Build tasks will run with the project's approved team again, from their next start."
+                    if workflow == "team" else f"Build tasks will run as {SHAPES[workflow].label}, from their next start."}
+        if operation == "explain_project":
+            if self.config is None:
+                raise ValueError("Writing the explainer needs the model configuration")
+            from ..projects import explainer
+            from ..webapp.artifacts import ArtifactReader
+            from ..webapp.review import project_review
+            artifacts = getattr(self, "review_artifacts", None) or ArtifactReader(store.path.resolve().parent / "runs")
+            review = project_review(store.conn, artifacts, target)
+            if review is None:
+                raise ValueError("Project not found")
+            if not review["tasks"] and not review["milestones"]:
+                raise ValueError("Nothing has been built yet, so there is nothing to explain")
+            state = explainer.start(store, self.config, target, review)
+            return {"project_id": target, "message": "The lead is already writing the explainer." if state.get("started_at", 0) < time.time() - 2
+                    else "The lead is writing a plain-English explainer with diagrams (usually about a minute)."}
+        if operation == "request_project_changes":
+            if self.config is None or args.get("spending_authorized") is not True:
+                raise ValueError("Approve the change round and its budget before reopening the project")
+            extra = args.get("extra_budget", 0)
+            if not isinstance(extra, (int, float)) or isinstance(extra, bool):
+                raise ValueError("Extra budget must be a number")
+            from ..runqueue import RESTART_KEY, worker_pid
+            p = service.request_changes(store, target, text(args, "request", 16000), extra_budget=float(extra),
+                                        min_budget=max(self.config.projects.min_build_budget_usd, self.config.projects.lead_budget_usd, .5))
+            if self.worker_start is None and worker_pid(store):
+                store.kv_set(RESTART_KEY, "1")  # hand over to a worker with the current code
+            return {"project_id": target, "message": f"Reopened with a new change round (approved budget ${p['budget_usd']:.2f})."
+                    + self._start_authorized_worker()}
         if operation == "extend_project_task":
             if self.config is None or args.get("spending_authorized") is not True:
                 raise ValueError("Approve the displayed additional task allowance before continuing")
@@ -370,6 +440,20 @@ class DashboardActions:
                 raise ValueError("Load model configuration before talking to the project lead")
             p = ps.get(target)
             expected = args.get("expected_spec")
+            if p["status"] not in ("drafting", "cancelled"):
+                # After launch (including finished projects) the conversation is a discussion
+                # with the lead; any change plan it proposes runs only after "launch".
+                from ..projects.lead import discuss
+                question = text(args, "message", 16000)
+                if self.chat_background:
+                    from .chat_requests import start_reply
+
+                    async def project_discussion(config, store, question, *, conversation, on_text=None, question_saved=False):
+                        return await discuss(config, store, target, question, on_text=on_text, question_saved=question_saved)
+                    start_reply(store, self.config, project_discussion, p["conversation_id"], question, save_question=True)
+                    return {"project_id": target, "message": "Sent. The lead's reply appears as it arrives."}
+                asyncio.run(discuss(self.config, store, target, question))
+                return {"project_id": target, "message": "The lead replied."}
             if p["status"] != "drafting" or expected != hashlib.sha256(p["spec"].encode()).hexdigest():
                 raise ValueError("Reload the current draft before continuing its interview")
             if "answers" in args:

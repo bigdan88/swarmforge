@@ -26,14 +26,14 @@ administrative setup before the project can run.
 The lead uses `roles.lead` when configured and otherwise uses `planner`. It reads the current default
 branch, representative source files, project spec, recent reports, landed diff and remaining plan.
 It makes a short structured planning call rather than starting a new agent runtime. Each build task
-is an ordinary swarm run in the project's own queue lane. A spike is a single-agent run with no PR
+uses the existing run pipeline in the project's own queue lane. A spike is a single-agent run with no PR
 publication; its report feeds the next plan.
 
 The lead can also request bounded repository/evidence inspection, investigations, independent review,
 milestone evaluation, a pause or a concrete question. Application code validates each typed action and
 retains its evidence and outcome in **Projects → Plan** and `swarmforge project status`. Decision
 calls share a persisted cap; they cannot repeat inspections or rewrite the plan indefinitely. Browser
-verification requests remain unverified until a journey runner is available. Unattended mode can carry
+verification requests alone remain unverified; build tasks can supply executable application journeys. Unattended mode can carry
 those observations to the final preview review while building the remaining software.
 See [validated lead actions](LEAD_ACTIONS.md) for contracts, defaults and recovery behavior.
 
@@ -51,7 +51,7 @@ are preserved. A repository migration or a different milestone count requires a 
 
 A milestone report shows its checks, available light/dark screenshots, plan changes, elapsed time,
 spend against estimate and the next milestone. Automatic check evidence comes from recorded acceptance
-and passing test results of the latest merged task. Unverifiable checks say **needs you**, not passed;
+and execution results of the latest merged task, matched by stable requirement ID and required evidence level. Unverifiable checks say **needs you**, not passed;
 in manual mode, explicitly confirm them before continuing. Screenshots come from the existing visual capture pipeline;
 when none were captured the report says so. A correction keeps the current milestone open and goes
 back to the lead. Approving the last report completes the project.
@@ -71,6 +71,13 @@ using the existing provider-reported/estimated accounting; provider requests can
 cost of the final in-flight response.
 
 The worker recovers terminal project runs after a restart instead of repeating their PR creation.
+The Work list groups project attempts by project, milestone and stable task key;
+cancelled and tentative plans that never ran do not inflate the attempt count.
+Sharing a recovery allowance does not make different planned tasks the same task.
+Retries retain earlier code when the only merge conflict is the lead-owned project
+specification, taking that file from the current base. Source-code conflicts still
+require normal resolution. A developer's unfinished code at a step/time limit is
+retained for repair while its task remains failed and all delivery gates still apply.
 Tasks and their retries/replacements now share a persisted spending allowance and wall-clock deadline.
 See [bounded execution and recovery](EXECUTION.md) for progress detection, recovery caps, waiting-time
 semantics and the handling of uncertain publication. Project and milestone limits remain separate.
@@ -96,8 +103,9 @@ unverified checks and advances the milestone; it does not require extra checkbox
 When every check has passing recorded evidence and the approved spec has `ask_before: None`,
 the milestone advances automatically. Missing evidence and unavailable physical checks never pass
 on an agent's assertion. Build criteria should be machine-testable; human observations and report
-instructions belong in descriptions and open questions. The lead is instructed to use exact approved
-milestone check text when a build can prove it, so evidence can be linked without fuzzy matching.
+instructions belong in descriptions and open questions. Checks use stable IDs such as M1C1, so paraphrased wording does not require duplicate evidence-carrier tests.
+Project checks default to product execution; the approved definition can explicitly declare unit or integration evidence.
+See [product verification](PRODUCT_VERIFICATION.md) for frozen application checks, runtime prerequisites and the standalone runner.
 
 An exhausted task offers a bounded recovery extension: approve a specific additional USD amount
 and recovery time window, then the lead revises the plan. The extension retains the same execution
@@ -113,7 +121,56 @@ In manual mode, existing shared task allowances require an explicit recovery ext
 mode may reallocate approved project funds under the bounded policy below. The total project cap
 continues to apply.
 
+## Developer count, validation and measurements
+
+In **Projects → Review proposal → Edit draft**, choose one or up to two developers,
+and separately choose **Developer self tests** or **Independent tester and reviewer**.
+The kickoff lead proposes one developer for simpler projects and more developers only
+when substantial work separates. The execution policy is displayed in the Fixed spec
+and needs launch approval. Existing definitions without this field keep two developers
+and independent validation. Change an approved policy through **Edit approved scope**
+at a pause; the lead cannot silently lower it.
+
+Scripted definitions use `execution: {"developers": 1, "validation": "self"}`;
+developers accepts 1 or 2, validation accepts `self` or `independent`. Developer count
+is a maximum; configured concurrency and available roles can reduce it. One-developer
+projects use the existing `reviewed` execution mode, with validation recorded separately.
+Research spikes remain unpublished single-agent runs. An explicit lead request for
+independent review strengthens validation for that task.
+
+With self tests, developers implement and test their work and map criteria to test IDs.
+There is no separate tester, code reviewer or visual-review agent. The orchestrator
+reruns the configured suite, checks its actual JUnit results and runs frozen application
+checks. Missing evidence remains unverified. Product checks still need product evidence;
+self tests do not waive the fixed spec, budget, merge policy or publication guards.
+
+**Projects → Overview → Project measurements** shows merged deliveries, the fraction of
+merged tasks delivered without repairs or retries, cost per merged task, attempts and
+repair cycles. Delivery rate compares merged tasks with started build tasks (including
+unfinished tasks), counting retries of the same milestone/task key once and excluding
+research spikes. Expand the details for workflow comparisons, phase time, acceptance
+observations, recorded owner actions, automatic recoveries and approval waiting.
+Owner actions count launch, scope approval, checkpoint replies, pauses, cancellations,
+planning retries and allowance extensions; conversation messages are not counted.
+Cost includes lead calls and retained prior attempts;
+unpriced calls are flagged. Completion is distinct from merging. No-delivery rates and
+cost-per-delivery are unavailable rather than zero. These are operational comparisons,
+not controlled benchmarks or measurements of escaped defects or human working time.
+
+`swarmforge project status PROJECT_ID` includes the full `metrics` object, including
+model usage. Run metrics/CSV also record mode, validation and developer roles used.
+All measurements are derived from retained evidence; no paid builds are launched to
+populate them. Project phase time sums run durations and may overlap in parallel runs.
+
 ## Unattended preview delivery
+
+The progress panel separates **No input needed** activity from an actual decision. Planning means
+the lead is choosing work automatically; a running task takes precedence and offers **View active
+task**. **Refresh status** rechecks both the project and worker. A paused or stopped worker has a
+**Run approved work** button on the project itself, within the existing allowances. Connection errors
+are labelled as unavailable live status rather than implying the project is still working normally.
+Open dashboards detect newer interface builds and offer **Reload dashboard**; they do not discard
+unsent form text automatically. Reloading the interface does not interrupt background project work.
 
 Set `projects.autonomous: true` to work toward a usable preview without routine milestone replies.
 The sample configuration enables it; older configurations retain manual checkpoints until the owner
@@ -137,6 +194,10 @@ remain enforced. `auto_recovery_rounds` defaults to 2 and `auto_retry_delay_s` t
   the milestone is labelled `verification_pending`; the swarm can build later milestones with fixtures.
   These checks remain unverified and are gathered in the final preview review. Failed checks are never
   accepted as passing. A project with deferred observations stays at a final checkpoint until owner review.
+- Features already merged in an earlier milestone can be evaluated later without manufacturing another
+  merge. Check evidence still requires the approved requirement ID, sufficient evidence level and current execution from the latest merged
+  project result; an older pass cannot hide a newer failure. Older browser-verification stops can reopen
+  automatically for this evaluation, keeping unavailable observations on the final review list.
 - Resolved planning rejections are labelled **Corrected automatically** in **Recovery history**, separately
   from the current project state and the current planning round.
 

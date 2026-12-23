@@ -4,6 +4,14 @@ A topology decides how the coding agents in a run talk to each other while they 
 change who plans, tests or reviews, and it never lets a model commit, merge or publish: the
 orchestrator still does all of that, as described in [ARCHITECTURE.md](ARCHITECTURE.md).
 
+## Team shapes and topologies
+
+A team shape (`--mode`, see the README) decides who works on a task: solo, pair, swarm, army and
+so on. A topology decides how the coding agents of a shape talk while they work. They combine:
+the planner chooses a topology for the shapes that have a planner (swarm, test-first, architect,
+red team and army). Shapes without a planner (single, solo, reviewed, pair and tournament) run
+orchestrated, so tournament entries stay independent. Ralph loops do not use topologies.
+
 ## Who chooses
 
 By default the planner chooses. With `shape: auto` (the default) the planner is asked to pick
