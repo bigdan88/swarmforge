@@ -2,7 +2,8 @@ import {useCallback,useEffect,useRef,useState} from 'react';
 
 export type Row=Record<string,unknown>;
 export type Collection={items:Row[];total:number;limit:number;offset:number};
-export type Session={actions_enabled:boolean;models_enabled:boolean;csrf_token:string|null;settings:Settings;demo_mode?:boolean;workspace_id?:string;instance_id?:string};
+export type Account={login:string;name?:string|null;avatar_url?:string|null;owner?:boolean;account_url?:string};
+export type Session={actions_enabled:boolean;models_enabled:boolean;csrf_token:string|null;settings:Settings;demo_mode?:boolean;workspace_id?:string;instance_id?:string;account?:Account|null};
 /* The workspace this page displays. Browser storage and every write are bound to it, so a tab left
    open while the server switches to another workspace (for example demo -> real) cannot act on it. */
 let bound:{workspace:string;instance:string}|null=null;

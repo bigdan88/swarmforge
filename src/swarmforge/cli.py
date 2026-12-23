@@ -791,6 +791,11 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--timeout", type=int, default=300, help="total check allowance in seconds")
     s.set_defaults(fn=cmd_verify)
 
+    s = sub.add_parser("accounts", help="accounts for the shared web app: key | list | disable LOGIN | enable LOGIN")
+    s.add_argument("action", choices=["key", "list", "disable", "enable"])
+    s.add_argument("login", nargs="?", help="GitHub login for disable/enable")
+    s.set_defaults(fn=cmd_accounts, no_config=True)
+
     s = sub.add_parser("check", help="validate config, tools and provider connectivity")
     s.add_argument("--live", action="store_true", help="also send a tiny tool-calling request to each role's model")
     s.add_argument("--roles", nargs="*", help="limit --live to these roles")
@@ -1170,6 +1175,40 @@ def cmd_project(args, cfg) -> int:
         return 2
     finally:
         store.close()
+
+
+def cmd_accounts(args, _cfg) -> int:
+    """Accounts for the shared web app (auth.enabled); `key` needs no configuration."""
+    from .accounts import AccountError, new_secret_key
+    if args.action == "key":
+        print(new_secret_key())
+        print("Put this in .env as SWARMFORGE_SECRET_KEY=... and keep a copy somewhere safe: "
+              "stored GitHub tokens cannot be read without it.", file=sys.stderr)
+        return 0
+    try:
+        cfg = load_config(args.config)
+        from .webapp.accounts_app import account_summary
+        from .accounts import store_for_config
+        if args.action == "list":
+            rows = account_summary(cfg)
+            if not rows:
+                print("No accounts yet. People appear here after they sign in.")
+            for r in rows:
+                flags = ", ".join(f for f, on in (("owner", r["owner"]), ("disabled", r["disabled"]),
+                                                   ("GitHub connected", r["github"])) if on)
+                print(f"{r['login']:<24} {flags:<36} last sign-in {r['last_login'] or '-'}  {r['workspace']}")
+            return 0
+        if not args.login:
+            print(f"accounts {args.action}: name the GitHub login", file=sys.stderr)
+            return 2
+        if not store_for_config(cfg).set_disabled(args.login, args.action == "disable"):
+            print(f"No account for {args.login}", file=sys.stderr)
+            return 2
+        print(f"{args.login}: {'disabled and signed out' if args.action == 'disable' else 'enabled'}")
+        return 0
+    except (ConfigError, AccountError) as e:
+        print(f"accounts: {e}", file=sys.stderr)
+        return 2
 
 
 def main(argv: list[str] | None = None) -> int:

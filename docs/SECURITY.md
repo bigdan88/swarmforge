@@ -77,6 +77,12 @@ they do not eliminate it.
   price is known, those calls are counted as "unavailable" and cannot be enforced against the
   budget; `swarmforge check` warns when a model is not in the price list.
 
+## Several people on one server
+
+With `auth.enabled` people sign in with GitHub; each account gets a separate workspace and its own
+encrypted GitHub token, the shared token is never used, and only the owner can change settings or
+use local folders as repositories. Details and limits: [accounts](ACCOUNTS.md).
+
 ## Recommended GitHub token
 
 Fine-grained personal access token, *Only select repositories* → the target repo:

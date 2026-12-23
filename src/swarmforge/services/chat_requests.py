@@ -288,7 +288,8 @@ def start_reply(store: Store, config, answer_fn: Callable, conversation: str, qu
                 jobs.finish(store, job["id"], "succeeded", also=link_user_message)
 
     if background:
-        threading.Thread(target=run, name=f"chat-reply-{request_id[:8]}", daemon=True).start()
+        import contextvars  # the reply keeps acting for the signed-in account that asked
+        threading.Thread(target=contextvars.copy_context().run, args=(run,), name=f"chat-reply-{request_id[:8]}", daemon=True).start()
     else:
         run()
     return {"request_id": request_id, "job_id": job["id"]}

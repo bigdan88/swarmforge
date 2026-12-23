@@ -211,6 +211,38 @@ class GitHubConfig:
     require_push_approval: bool = True
     create_pr: bool = True
     api_url: str = "https://api.github.com"
+    # Set at runtime (never from YAML) when this configuration belongs to one signed-in account:
+    # GitHub calls then use that account's own token and never the shared GITHUB_TOKEN.
+    account_id: str | None = field(default=None, repr=False)
+
+
+@dataclass
+class AuthConfig:
+    """Accounts for the web app: people sign in with GitHub and each gets a separate workspace.
+
+    Off by default (one local user, as before). See docs/ACCOUNTS.md for the GitHub App settings."""
+    enabled: bool = False
+    public_url: str = ""                       # https://swarmforge.example.com, as people open it
+    github_client_id: str = ""                 # the GitHub App's (or OAuth App's) client ID
+    github_client_secret_env: str = "SWARMFORGE_GITHUB_CLIENT_SECRET"
+    github_app_slug: str = ""                  # optional: links "install on your repositories"
+    github_scopes: str = ""                    # GitHub App: leave empty. OAuth App: "repo read:user"
+    github_url: str = "https://github.com"
+    owner: str = ""                            # GitHub login that keeps today's workspace and edits settings
+    allowed_logins: list[str] = field(default_factory=list)
+    allow_any_github_user: bool = False        # anyone with a GitHub account may sign up (not recommended)
+    secret_key_env: str = "SWARMFORGE_SECRET_KEY"   # encrypts stored GitHub tokens
+    session_days: int = 14
+    allow_local_sandbox: bool = False          # local sandboxes run agents on the host itself
+
+    def __post_init__(self):
+        if not isinstance(self.allowed_logins, list) or not all(isinstance(x, str) for x in self.allowed_logins):
+            raise ConfigError("auth.allowed_logins must be a list of GitHub logins")
+        for name in ("enabled", "allow_any_github_user", "allow_local_sandbox"):
+            if not isinstance(getattr(self, name), bool):
+                raise ConfigError(f"auth.{name} must be true or false")
+        if not isinstance(self.session_days, int) or not 1 <= self.session_days <= 90:
+            raise ConfigError("auth.session_days must be between 1 and 90")
 
 
 @dataclass
@@ -318,6 +350,7 @@ class Config:
     auto_merge: AutoMergeConfig = field(default_factory=AutoMergeConfig)
     pi: PiConfig = field(default_factory=PiConfig)
     topology: TopologyConfig = field(default_factory=TopologyConfig)
+    auth: AuthConfig = field(default_factory=AuthConfig)
     reasoning_effort: str | None = None          # default thinking level for every role (none|low|medium|high)
     vision_models: list[str] = field(default_factory=list)  # models that accept image blocks (exact or substring match)
     visual_role: str = "designer"                # role that reviews screenshots of UI changes (skipped if absent)
@@ -373,6 +406,8 @@ def parse_config(raw: dict, source_path: Path | None = None) -> Config:
         providers[name] = _build(ProviderConfig, {"name": name, **(p or {})}, f"providers.{name}")
     if not providers:
         raise ConfigError("at least one provider is required")
+    if "account_id" in (raw.get("github") or {}):
+        raise ConfigError("github.account_id is set by sign-in, not in configuration")
 
     roles = {}
     for name, r in (raw.get("roles") or {}).items():
@@ -410,6 +445,7 @@ def parse_config(raw: dict, source_path: Path | None = None) -> Config:
         auto_merge=_build(AutoMergeConfig, raw.get("auto_merge"), "auto_merge"),
         pi=_build(PiConfig, raw.get("pi"), "pi"),
         topology=_build(TopologyConfig, raw.get("topology"), "topology"),
+        auth=_build(AuthConfig, raw.get("auth"), "auth"),
         active_variant=(str(raw["active_variant"]) if raw.get("active_variant") else None),
         reasoning_effort=(str(raw["reasoning_effort"]) if raw.get("reasoning_effort") else None),
         vision_models=[str(m) for m in (raw.get("vision_models") or [])],
@@ -431,6 +467,26 @@ def parse_config(raw: dict, source_path: Path | None = None) -> Config:
 EFFORTS = ("none", "low", "medium", "high")
 
 
+def validate_auth(cfg: Config) -> None:
+    a = cfg.auth
+    if not a.enabled:
+        return
+    if not a.public_url.startswith(("https://", "http://localhost", "http://127.0.0.1")):
+        raise ConfigError("auth.public_url must be the https:// address people open (http only for localhost)")
+    from .webapp.hosts import public_origin
+    try:
+        public_origin(a.public_url)
+    except ValueError as e:
+        raise ConfigError(f"auth.public_url: {e}") from None
+    if not a.github_client_id:
+        raise ConfigError("auth.github_client_id is required when auth is enabled (see docs/ACCOUNTS.md)")
+    if not a.allowed_logins and not a.allow_any_github_user:
+        raise ConfigError("auth.allowed_logins must list who may sign in (or set auth.allow_any_github_user)")
+    if cfg.sandbox.mode != "docker" and not a.allow_local_sandbox:
+        raise ConfigError("Accounts need sandbox.mode: docker, so one person's agents cannot touch the host "
+                          "(set auth.allow_local_sandbox: true only for a single trusted tester)")
+
+
 def validate_config(cfg: Config) -> None:
     for name in ("require_junit", "require_verified_criteria", "independent_agents"):
         if not isinstance(getattr(cfg.review, name), bool):
@@ -445,6 +501,7 @@ def validate_config(cfg: Config) -> None:
     if cfg.limits.same_repo not in ("coordinate", "serial", "parallel"):
         raise ConfigError("limits.same_repo must be coordinate, serial or parallel")
     validate_topology(cfg)
+    validate_auth(cfg)
     if cfg.pi.network not in ("bridge", "none"):
         raise ConfigError("pi.network must be 'bridge' (needed to reach the model relay) or 'none'")
     lim = cfg.limits
@@ -564,4 +621,14 @@ def load_config(explicit: str | None = None) -> Config:
     load_dotenv(path.parent / ".env")
     load_dotenv(Path.cwd() / ".env")
     raw = yaml.safe_load(path.read_text(encoding="utf-8"))
-    return parse_config(raw, source_path=path)
+    cfg = parse_config(raw, source_path=path)
+    account = os.environ.get("SWARMFORGE_ACCOUNT_ID")
+    if account:
+        # A queue worker started for one signed-in account: its database, runs, git copies and
+        # GitHub token are that account's alone.
+        from .accounts import AccountError, scope_config_for_id
+        try:
+            cfg = scope_config_for_id(cfg, account)
+        except AccountError as e:
+            raise ConfigError(str(e)) from None
+    return cfg

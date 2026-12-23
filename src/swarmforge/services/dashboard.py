@@ -28,11 +28,12 @@ def text(args: dict[str, Any], key: str, maximum: int, default: str = "") -> str
 class DashboardActions:
     def __init__(self, store: Store, config: Config | None = None, *, chat_answer=None, project_interview=None, worker_start=None,
                  chat_background: bool = True, diagnose=None, pr_api=None, model_test=None, reconciler=None,
-                 reconcile_on_start: bool = True):
+                 reconcile_on_start: bool = True, settings_editable: bool = True):
         from .chat_requests import release_interrupted
         self.store, self.config = store, config
         self.chat_answer, self.project_interview, self.worker_start = chat_answer, project_interview, worker_start
         self.chat_background, self.diagnose, self.model_test = chat_background, diagnose, model_test
+        self.settings_editable = settings_editable  # False for signed-in accounts other than the owner
         from .pull_requests import PullRequests
         self.pull_requests = PullRequests(store, config, pr_api)
         release_interrupted(store)
@@ -112,7 +113,8 @@ class DashboardActions:
                 reconcile_all(self.store, self.config)
             except Exception:  # noqa: BLE001 - best effort at startup; `swarmforge reconcile` reports details
                 pass
-        threading.Thread(target=run, name="reconcile-on-start", daemon=True).start()
+        import contextvars  # keeps acting for the signed-in account whose workspace this is
+        threading.Thread(target=contextvars.copy_context().run, args=(run,), name="reconcile-on-start", daemon=True).start()
 
     def _apply(self, operation, target, args):
         from ..projects import service
@@ -506,6 +508,8 @@ class DashboardActions:
             store.set_archived(run["id"], args["archived"])
             return {"message": "Archived; history, report and transcripts are kept" if args["archived"] else "Shown in Work again"}
         if operation == "save_settings":
+            if not self.settings_editable:
+                raise ValueError("Only the owner of this SwarmForge can change settings")
             return self._save_settings(args)
         if operation == "test_models":
             if not self.config or args.get("spending_authorized") is not True:

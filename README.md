@@ -657,6 +657,7 @@ keys, custom headers, agent environment variables or command strings.
 * [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md): repeatable development and CI checks
 * [docs/PROVIDERS.md](docs/PROVIDERS.md): DeepInfra setup, choosing models, other providers
 * [docs/SECURITY.md](docs/SECURITY.md): sandbox strategy and remaining limitations
+* [docs/ACCOUNTS.md](docs/ACCOUNTS.md): share one server, each person signing in with GitHub
 * [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md)
 * [docs/example-report.md](docs/example-report.md): report from a real run on the sample issue
 * [docs/example-benchmark.md](docs/example-benchmark.md): real single-vs-swarm benchmark result
