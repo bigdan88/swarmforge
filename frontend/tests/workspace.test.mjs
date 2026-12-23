@@ -196,12 +196,20 @@ test('work details use accessible tabs and keep controls outside the initial ove
     reason:'Checking the result',created_at:100,updated_at:120,finished_at:null,pr_url:null};
   const html=renderToStaticMarkup(createElement(WorkDetails,{item,session,onDone(){},onArchived(){}}));
   assert.equal((html.match(/role="tab"/g)||[]).length,7);
-  for(const tab of ['Overview','Sequence','Bots','Checks','Files','Activity','Controls'])assert.ok(html.includes(tab),tab);
+  for(const tab of ['Overview','Sequence','Bots','Checks','Report &amp; screenshots','Activity','Controls'])assert.ok(html.includes(tab),tab);
   assert.equal((html.match(/aria-selected="true"/g)||[]).length,1);
   assert.match(html,/role="tabpanel"[^>]*hidden=""/);
   assert.match(html,/Happening now/);assert.match(html,/Up next/);
   assert.ok(!html.includes('Recent events'),'the event wall does not render by default');
   assert.ok(!html.includes('Read retained report'),'files are loaded only on their tab');
+});
+
+test('a finished task opens on its report and screenshots',async()=>{
+  const {WorkDetails}=await import(pathToFileURL(join(output,'WorkDetails.js')));
+  const item={id:'task-2',title:'Redesign',repo:'example/app',status:'done',stage:'COMPLETED',run_id:'r2',
+    reason:'draft PR created',created_at:100,updated_at:120,finished_at:130,pr_url:'https://github.com/example/app/pull/3'};
+  const html=renderToStaticMarkup(createElement(WorkDetails,{item,session,onDone(){},onArchived(){}}));
+  assert.match(html,/aria-selected="true"[^>]*>Report &amp; screenshots/);
 });
 
 test('work overview, sequence and bots use recorded results without implying finished acceptance',async()=>{
@@ -249,6 +257,41 @@ test('resolved planning failures are history and do not appear to be an active a
   assert.match(html,/Recovery history/);assert.match(html,/Corrected automatically/);assert.match(html,/corrected by decision #2/);
   assert.match(html,/do not mean the project is currently blocked/);assert.match(html,/SwarmForge&#x27;s plan validator/);
   assert.ok(!html.includes('attempts in the current planning round'));assert.ok(!html.includes('Retry planning automatically'));
+});
+
+test('automatic planning is clearly informational and an active task replaces an old planning message',async()=>{
+  const {ProjectActivity,projectActivity}=await import(pathToFileURL(join(output,'ProjectActivity.js')));
+  const props={tasks:[],activity:'Choosing the next bounded project action',queue:{paused:false,worker_running:true},session,navigate(){},onRefresh(){}};
+  const planning=renderToStaticMarkup(createElement(ProjectActivity,props));
+  assert.match(planning,/No input needed/);assert.match(planning,/lead is planning automatically/);
+  assert.match(planning,/do not need to select or approve anything/);assert.match(planning,/Refresh status/);
+  assert.ok(!planning.includes('Run approved work'));assert.ok(!planning.includes('Choosing the next bounded'));
+  const tasks=[{id:'task-111',status:'running',title:'Write README',stage:'DEVELOPING'}];
+  assert.equal(projectActivity(tasks,props.activity).title,'The team is working');
+  const running=renderToStaticMarkup(createElement(ProjectActivity,{...props,tasks}));
+  assert.match(running,/Write README/);assert.match(running,/View active task/);assert.match(running,/developing/);
+  assert.ok(!running.includes('lead is planning'));
+});
+
+test('a stopped or paused worker offers a concrete way to continue and outages never claim work is healthy',async()=>{
+  const {ProjectActivity}=await import(pathToFileURL(join(output,'ProjectActivity.js')));
+  const props={tasks:[],activity:'Choosing the next bounded project action',session,navigate(){},onRefresh(){}};
+  for(const queue of [{worker_running:false,paused:false},{worker_running:true,paused:true}]){
+    const html=renderToStaticMarkup(createElement(ProjectActivity,{...props,queue}));
+    assert.match(html,/Worker needs attention/);assert.match(html,/Run approved work/);
+    assert.match(html,/existing allowances/);assert.ok(!html.includes('No input needed'));
+  }
+  const offline=renderToStaticMarkup(createElement(ProjectActivity,{...props,queue:null,error:'Disconnected'}));
+  assert.match(offline,/Could not refresh live progress/);assert.match(offline,/Refresh status/);
+  assert.ok(!offline.includes('No input needed'));
+});
+
+test('a new dashboard build offers reload without discarding unsent text automatically',async()=>{
+  const {DashboardUpdate}=await import(pathToFileURL(join(output,'DashboardUpdate.js')));
+  assert.equal(renderToStaticMarkup(createElement(DashboardUpdate,{available:false})), '');
+  const html=renderToStaticMarkup(createElement(DashboardUpdate,{available:true}));
+  assert.match(html,/Dashboard update available/);assert.match(html,/Reload dashboard/);
+  assert.match(html,/Running projects continue/);assert.match(html,/Copy any unsent text/);
 });
 
 test('drafts are stored per workspace and a stale tab cannot act on a replacement workspace',async()=>{

@@ -24,6 +24,7 @@ from . import prompts
 from . import evidence
 from .agent.runtime import AgentResult, AgentSpec, run_agent
 from .agent.navtools import NAV_READONLY, NAV_TOOLS
+from .agent.research import research_tools
 from .agent.tools import DEV_TOOLS, EXEC_TOOLS, READ_TOOLS, WRITE_TOOLS, TerminalTool, ToolContext, ToolError
 from .config import Config
 from .db import Store
@@ -77,7 +78,9 @@ class Orchestrator:
                  heal_of: str | None = None, heal_attempt: int | None = None,
                  heal_context: str | None = None, execution_id: str | None = None,
                  retry_of: str | None = None):
-        assert mode in ("swarm", "single", "reviewed", "auto")
+        from .shapes import base_mode
+        self.shape = mode                  # the team shape the owner chose (see teams.py)
+        mode = base_mode(mode)             # the core workflow it builds on
         from .effective_config import resolve_variant
         self.cfg, self._variant_note = resolve_variant(config, store)
         self.store = store
@@ -121,7 +124,11 @@ class Orchestrator:
                          level="warn")
                 return None
         try:
-            return await asyncio.to_thread(self.ws.seed_from, source, branch, config)
+            sha = await asyncio.to_thread(self.ws.seed_from, source, branch, config, self._base_owned_files())
+            if getattr(self.ws, "seed_resolved", None):
+                self.log("repo", f"kept the previous attempt's code; took {self.ws.base_branch}'s version of "
+                                 f"{', '.join(self.ws.seed_resolved)} (the project lead owns it)")
+            return sha
         except StaleSeed as e:
             # the base branch moved and the old work conflicts with it
             self.log("repo", f"cannot reuse the previous attempt's code: {e}. {fresh}.", level="warn")
@@ -129,6 +136,15 @@ class Orchestrator:
             self.log("repo", f"cannot reuse the previous attempt's code from {where}: {str(e)[:300]}. {fresh}.", level="warn")
         await asyncio.to_thread(self.ws.reset_to_base)
         return None
+
+    def _base_owned_files(self) -> tuple[str, ...]:
+        """Files only the base branch's owner changes: a project's living spec (the lead updates it on
+        main between attempts). A retry's copy is never more current, so it must not block reuse."""
+        item = self.store._one("SELECT project_id FROM queue_items WHERE run_id=? AND project_id IS NOT NULL", (self.run_id,))
+        if not item:
+            return ()
+        row = self.store._one("SELECT spec_path FROM projects WHERE id=?", (item["project_id"],))
+        return (row["spec_path"],) if row and row.get("spec_path") else ()
 
     async def _reconcile_earlier_attempts(self) -> None:
         """An earlier attempt may have left a push/PR/merge with an unknown outcome: ask GitHub first,
@@ -168,7 +184,7 @@ class Orchestrator:
         (self.run_dir / "transcripts").mkdir(exist_ok=True)
         self.artifacts = self.run_dir / "artifacts"
         self.store.create_run(
-            self.run_id, mode=self.mode, issue_url=issue_url or issue_file, run_dir=str(self.run_dir),
+            self.run_id, mode=self.shape, issue_url=issue_url or issue_file, run_dir=str(self.run_dir),
             seed_run_id=self.seed_run_id, heal_of=self.heal_of, heal_attempt=self.heal_attempt,
             retry_of=self.retry_of,
             budget_usd=self.cfg.limits.budget_usd, pid=os.getpid(), variant_id=self.cfg.active_variant,
@@ -289,6 +305,11 @@ class Orchestrator:
                 except Exception as e:  # the post-mortem must never change the run outcome
                     self.log("postmortem", f"post-mortem failed: {type(e).__name__}: {e}", level="warn")
             try:
+                from .worklog import record
+                record(self.store, self.run_id)
+            except Exception as e:  # the work log must never change the run outcome
+                self.log("worklog", f"could not update the work log: {type(e).__name__}: {e}", level="warn")
+            try:
                 path = write_summary(self.store, self.run_id, self.run_dir)
                 self.log("report", f"summary written to {path}")
             except Exception as e:
@@ -379,6 +400,12 @@ class Orchestrator:
             issue.body = issue.body.rstrip() + "\n\n" + self.heal_context
             self.log("selfheal", f"self-healing attempt {self.heal_attempt} after run {self.heal_of}: the "
                                  "diagnosis of why it failed was added to the task")
+        from . import worklog
+        log_text = worklog.for_run(self.store, self.run_id)
+        if log_text:
+            issue.body = issue.body.rstrip() + "\n\n" + log_text
+            self.log("worklog", f"{log_text.count('### Attempt')} earlier attempt(s) at this work were added to the task",
+                     data={"lineage": worklog.lineage(self.store, self.run_id)})
         self.store.update_run(self.run_id, issue_title=issue.title, issue_number=issue.number,
                               repo=issue.full_repo or str(source))
         self.log("issue", f"issue: {issue.title}")
@@ -460,12 +487,28 @@ class Orchestrator:
                          f"integration branch {self.ws.integration_branch})")
         repo_summary = await self._inspect_repo()
         self._retrieve_knowledge()
+        from . import shapes as teams
+        if self.mode == "ralph":
+            from .ralph import RalphLoop
+            if self.shape == "ralph-squad":
+                await teams.ralph_squad(self, repo_summary)
+            else:
+                await RalphLoop(self).run(repo_summary)
+            await self._deliver()
+            return
         if self.mode == "auto":
             await self._route(repo_summary)
+        if self.shape == "army":
+            teams.prepare_army(self)
+        if self.shape == "architect":
+            await teams.architect(self, repo_summary)
 
         # -------------------------------------------------- planning
         self.sm.transition(RunState.PLANNING)
+        from . import product_gate
+        product_gate.configure(self)
         plan = await self._make_plan(repo_summary)
+        product_gate.freeze(self, plan)
         self.plan = plan
         self.store.update_run(self.run_id, plan_json=json.dumps(plan.to_dict()))
         self.sm.transition(RunState.TASK_VALIDATION)
@@ -474,6 +517,8 @@ class Orchestrator:
                  data=plan.to_dict())
         if self._same_repo_mode() == "coordinate":
             await self._coordinate("plan")
+        if self.shape == "testfirst" and self.cfg.review.independent_agents:
+            await teams.tests_first(self)
 
         cycle = 0
         tasks = plan.tasks
@@ -482,12 +527,18 @@ class Orchestrator:
             self._check_cancel()
             # -------------------------------------------- execution
             self.sm.transition(RunState.TASK_EXECUTION)
-            if (cycle == 0 and self.cfg.limits.tester_with_developers and self.mode == "swarm"
+            if (cycle == 0 and self.cfg.review.independent_agents and self.cfg.limits.tester_with_developers and self.mode == "swarm"
                     and plan.acceptance_criteria):
                 self.log("test", "tester starts now, alongside the developers (limits.tester_with_developers)")
                 self._early_tester = asyncio.ensure_future(self._run_tester(0, early=True))
             try:
-                sched = await self._run_tasks(tasks, cycle, done_ids)
+                if cycle == 0 and self.shape == "tournament":
+                    self._current_tasks = list(tasks)
+                    sched = await teams.tournament(self, tasks[0])
+                else:
+                    sched = await self._run_tasks(tasks, cycle, done_ids)
+                if self.shape == "testfirst":
+                    await asyncio.to_thread(teams.restore_locked_tests, self)
             except BaseException:
                 await self._cancel_early_tester()
                 raise
@@ -507,7 +558,7 @@ class Orchestrator:
 
             # -------------------------------------------- testing + review
             self.sm.transition(RunState.TESTING)
-            if self.cfg.limits.parallel_review and self.mode != "single":
+            if self.cfg.limits.parallel_review and self.mode != "single" and self.cfg.review.independent_agents:
                 # the reviewer reads the diff while the full suite runs; the gate below still needs both
                 evidence, tester_report, review = await self._test_and_review(cycle)
                 self.sm.transition(RunState.CODE_REVIEW)
@@ -517,7 +568,11 @@ class Orchestrator:
                 self._visual_findings = await self._visual_review(cycle)
                 review = await self._review(cycle, evidence)
 
+            self._last_evidence = evidence
             problems = self._gate(cycle, evidence, tester_report, review, failed_tasks)
+            if self.shape == "redteam" and not problems and getattr(self, "_redteam_rounds", 0) < 2:
+                self._redteam_rounds = getattr(self, "_redteam_rounds", 0) + 1
+                problems = await teams.red_team(self, cycle)
             if not problems:
                 problems = await self._update_with_base(cycle)
             if not problems:
@@ -527,7 +582,7 @@ class Orchestrator:
             self.sm.transition(RunState.FIX_REQUIRED, f"{len(problems)} blocking problem(s)")
             for p in problems:
                 self.log("gate", p["summary"], level="warn")
-            max_cycles = self.cfg.limits.max_repair_cycles if self.mode != "single" else 0
+            max_cycles = self.cfg.limits.max_repair_cycles if self.mode != "single" or self.shape == "solo" else 0
             if cycle >= max_cycles:
                 raise RunAborted(RunState.FAILED,
                                  f"repair limit reached ({max_cycles} cycle(s)); "
@@ -628,15 +683,20 @@ class Orchestrator:
                 except json.JSONDecodeError as e:
                     return None, f"plan is not valid JSON: {e}"
             try:
-                return validate_plan(data, self.cfg.developer_roles, self.cfg.limits.max_tasks,
-                                     existing_ids=existing, require_criteria=require_criteria), None
-            except PlanValidationError as e:
-                return None, "plan validation failed:\n- " + "\n- ".join(e.errors)
+                roles = [self.single_role] if self.mode == "reviewed" else self.cfg.developer_roles
+                plan = validate_plan(data, roles, self.cfg.limits.max_tasks,
+                                     existing_ids=existing, require_criteria=require_criteria)
+                if require_criteria:
+                    from .product_gate import validate
+                    validate(self, plan)
+                return plan, None
+            except (PlanValidationError, ValueError) as e:
+                return None, "plan validation failed: " + str(e)
         return TerminalTool("submit_plan", "Submit the implementation plan (validated by the orchestrator).",
                             PLAN_JSON_SCHEMA, v)
 
     async def _make_plan(self, repo_summary: str) -> Plan:
-        if self.mode in ("single", "reviewed"):
+        if self.mode == "single" or self.mode == "reviewed" and not getattr(self, "_requirement_catalog", []):
             role = self.single_role
             self.log("plan", f"{self.mode} mode: one task for role {role}, no initial planner")
             return Plan(summary=f"{self.mode} workflow: one developer implements the whole issue.",
@@ -649,9 +709,12 @@ class Orchestrator:
         user = "\n\n".join([
             prompts.render_issue(self.issue.title, self.issue.body),
             prompts.render_repo_summary(repo_summary),
+            "Approved requirement IDs and minimum evidence levels:\n" + json.dumps(getattr(self, "_requirement_catalog", [])) +
+            "\nAssigned requirement IDs: " + json.dumps(getattr(self, "_assigned_requirements", [])) +
+            "\nPreviously frozen application checks (reuse unchanged):\n" + json.dumps(getattr(self, "_previous_verification", [])),
             self.knowledge_block,
-            f"Available developer roles: {self.cfg.developer_roles} "
-            f"(models: {', '.join(f'{r}={self.cfg.roles[r].model}' for r in self.cfg.developer_roles)}).",
+            f"Available developer roles: {[self.single_role] if self.mode == 'reviewed' else self.cfg.developer_roles} "
+            f"(models: {', '.join(f'{r}={self.cfg.roles[r].model}' for r in ([self.single_role] if self.mode == 'reviewed' else self.cfg.developer_roles))}).",
             f"Maximum number of tasks: {self.cfg.limits.max_tasks}. "
             f"Up to {self.cfg.limits.max_concurrent_agents} tasks can run concurrently.",
             self._peer_note(),
@@ -686,7 +749,7 @@ class Orchestrator:
                 choice, reason = d["mode"], str(d.get("reason") or "")[:300]
         except (LLMError, json.JSONDecodeError) as e:
             self.log("routing", f"routing call failed ({e}); using the one-developer workflow", level="warn")
-        self.mode = choice
+        self.mode = self.shape = choice
         self.store.update_run(self.run_id, mode=choice)
         self.log("routing", f"auto workflow -> {choice}: {reason}", data={"mode": choice, "reason": reason})
 
@@ -793,11 +856,17 @@ class Orchestrator:
             s = args.get("summary")
             if not isinstance(s, str) or not s.strip():
                 return None, "summary must be a non-empty string"
-            return {"summary": s.strip(), "tests": str(args.get("tests_run", ""))}, None
+            mapping = args.get("criteria_tests", {})
+            if not isinstance(mapping, dict) or any(not isinstance(k, str) or not isinstance(v, list)
+                    or any(not isinstance(t, str) or not t.strip() for t in v) for k, v in mapping.items()):
+                return None, "criteria_tests must map criterion IDs to lists of executed test IDs"
+            return {"summary": s.strip(), "tests": str(args.get("tests_run", "")), "criteria_tests": mapping}, None
         return TerminalTool("finish", "Call when the task is fully implemented and tested.", {
             "type": "object", "required": ["summary"],
             "properties": {"summary": {"type": "string", "description": "What you changed and why."},
-                           "tests_run": {"type": "string", "description": "Test commands you ran and results."}}},
+                           "tests_run": {"type": "string", "description": "Test commands you ran and results."},
+                           "criteria_tests": {"type": "object", "additionalProperties": {"type": "array", "items": {"type": "string"}},
+                                              "description": "Acceptance criterion ID to exact test IDs; the orchestrator reruns these tests."}}},
             v)
 
     def _dev_prompt(self, task: Task, attempt: int, prev_error: str | None) -> str:
@@ -817,7 +886,17 @@ class Orchestrator:
             parts.append(f"Your dependencies ({', '.join(task.depends_on)}) are already merged into your worktree.")
         if self.knowledge_dev_block:
             parts.append(self.knowledge_dev_block)
+        parts.append(getattr(self, "_shape_dev_note", ""))
         parts.append(self._test_hint())
+        if not self.cfg.review.independent_agents:
+            criteria = getattr(getattr(self, "plan", None), "acceptance_criteria", [])
+            handoff = ('End with a JSON object {"summary":"what changed","criteria_tests":{"AC1":["tests/test_app.py::test_case"]}}. '
+                       'Do not call finish: Pi uses this final JSON message as the hand-off.'
+                       if self.cfg.roles[task.role].runtime == "pi" else
+                       'Return criteria_tests in finish, mapping each criterion ID to exact test IDs from the configured suite.')
+            parts.append("You are responsible for implementation and self tests. There is no separate tester or reviewer. "
+                         "Write tests for the acceptance criteria. " + handoff + " Assertions of success do not count as evidence.\n" +
+                         "\n".join(f"{c.id}: {c.text}" for c in criteria))
         if attempt > 1:
             parts.append(f"NOTE: a previous attempt at this task ended with: {prev_error}. Your worktree "
                          "contains whatever that attempt changed. Review it and complete the task.")
@@ -839,10 +918,15 @@ class Orchestrator:
                               command_timeout_s=self.cfg.sandbox.command_timeout_s,
                               artifacts_dir=self.artifacts / f"task-{task.id}",
                               test_command=self.cfg.project.test_command, base_sha=self.ws.base_sha)
-            res = await self._agent(task.role, task.id, prompts.DEVELOPER_SYSTEM,
-                                    self._dev_prompt(task, attempt, prev_error),
-                                    READ_TOOLS + WRITE_TOOLS + self._exec_tools(), self._finish_terminal(), ctx,
-                                    transcript_suffix=f"a{attempt}")
+            if self.shape == "pair":
+                from .shapes import pair_develop
+                res = await pair_develop(self, task, attempt, prev_error, ctx,
+                                         READ_TOOLS + WRITE_TOOLS + self._exec_tools(), self._finish_terminal())
+            else:
+                res = await self._agent(task.role, task.id, prompts.DEVELOPER_SYSTEM,
+                                        self._dev_prompt(task, attempt, prev_error),
+                                        READ_TOOLS + WRITE_TOOLS + self._exec_tools(), self._finish_terminal(), ctx,
+                                        transcript_suffix=f"a{attempt}")
             if res.ok:
                 break
             prev_error = res.error
@@ -850,6 +934,8 @@ class Orchestrator:
                      level="warn")
         if not res or not res.ok:
             self.store.upsert_task(self.run_id, task.id, error=res.error if res else "no result")
+            if res and res.status in ("max_steps", "timeout"):
+                await self._keep_partial(task, path, branch, res.error or res.status)
             return False
         self.store.upsert_task(self.run_id, task.id, summary=res.value["summary"])
         sha = await asyncio.to_thread(self.ws.commit_all, path, f"{task.id}: {task.title}\n\n{res.value['summary']}")
@@ -861,8 +947,24 @@ class Orchestrator:
                  task_key=task.id, role=task.role)
         ok = await self._integrate(task, branch)
         if ok:
+            if not self.cfg.review.independent_agents:
+                self.store.kv_set(f"self_tests:{self.run_id}:{task.id}", json.dumps(res.value.get("criteria_tests", {})))
             await asyncio.to_thread(self.ws.remove_worktree, path)
         return ok
+
+    async def _keep_partial(self, task: Task, path: Path, branch: str, why: str) -> None:
+        """An agent that ran out of steps or time usually wrote useful code first. Keep it on the
+        integration branch (the task still counts as failed), so the repair cycle and later attempts
+        build on it instead of starting from nothing."""
+        sha = await asyncio.to_thread(self.ws.commit_all, path,
+                                      f"{task.id}: {task.title} (unfinished: {why})"[:4000])
+        if sha is None:
+            return
+        if await self._integrate(task, branch):
+            self.store.upsert_task(self.run_id, task.id, error=f"{why}; its unfinished work was kept for the next step")
+            self.log("task", f"kept the unfinished work ({sha[:8]}) so the repair cycle continues from it",
+                     task_key=task.id, role=task.role, level="warn")
+            await asyncio.to_thread(self.ws.remove_worktree, path)
 
     def _maybe_escalate(self, task: Task, cycle: int, attempt: int) -> None:
         """Start cheap, pay for strength only when needed: a retried task, or any task in a repair
@@ -961,6 +1063,14 @@ class Orchestrator:
             await asyncio.gather(early, return_exceptions=True)
 
     async def _tester_phase(self, cycle: int) -> dict | None:
+        if not self.cfg.review.independent_agents:
+            mapping = {}
+            for task in self.store.tasks(self.run_id):
+                saved = self.store.kv_get(f"self_tests:{self.run_id}:{task['task_key']}")
+                for cid, tests in json.loads(saved or "{}").items():
+                    mapping[cid] = list(dict.fromkeys([*mapping.get(cid, []), *tests]))
+            self.log("test", "Developer self tests: skipping the independent tester; orchestrator execution still required")
+            return {"summary": "Developer self tests", "criteria_tests": mapping, "defects": []}
         tester_report = None
         early = getattr(self, "_early_tester", None)
         if cycle == 0 and early is not None:
@@ -1000,13 +1110,22 @@ class Orchestrator:
         if self.plan.acceptance_criteria:
             mapping = (tester_report or {}).get("criteria_tests", {})
             results = evaluate_criteria(mapping, [(c.id, c.text) for c in self.plan.acceptance_criteria], ev)
+            from . import product_gate
+            from .verification import enforce_evidence
+            application_evidence, commit = await product_gate.execute(self, cycle)
+            results = enforce_evidence(results, self.plan.acceptance_criteria, application_evidence, commit_sha=commit)
             for r in results:
                 self.store.record_acceptance(self.run_id, cycle=cycle, **r)
             summary = {s: sum(1 for r in results if r["status"] == s) for s in ("satisfied", "failed", "unverified")}
             self.log("test", f"acceptance criteria: {summary}", data=results)
             self._criteria_results = results
+            product_gate.unavailable(application_evidence)
         else:
             self._criteria_results = []
+            if getattr(self, "_verification_checks", []):
+                from . import product_gate
+                application_evidence, _ = await product_gate.execute(self, cycle)
+                product_gate.unavailable(application_evidence)
         if tester_report:
             for d in tester_report["defects"]:
                 self.store.record_finding(self.run_id, cycle=cycle, source="tester", severity=d["severity"],
@@ -1084,7 +1203,7 @@ class Orchestrator:
         by itself: a preview that won't start or a model error is logged and skipped."""
         from . import visual
         pv = getattr(self, "preview", None)
-        if self.mode == "single" or pv is None:
+        if self.mode == "single" or not self.cfg.review.independent_agents or pv is None:
             return []
         changed = await asyncio.to_thread(self.ws.changed_files)
         if not visual.should_capture(pv, changed):
@@ -1143,8 +1262,8 @@ class Orchestrator:
         return findings
 
     async def _review(self, cycle: int, ev: TestEvidence | None) -> dict | None:
-        if self.mode == "single":
-            self.log("review", "single-agent baseline: independent review skipped by design")
+        if self.mode == "single" or not self.cfg.review.independent_agents:
+            self.log("review", "Independent review skipped by the selected validation policy")
             return None
         diff = await asyncio.to_thread(self.ws.diff)
         crit = "\n".join(f"- {c.id}: {c.text}" for c in self.plan.acceptance_criteria)
@@ -1194,7 +1313,8 @@ class Orchestrator:
 
     def _gate(self, cycle, ev: TestEvidence, tester_report, review, failed_tasks) -> list[dict]:
         from .services.assessment import assess_gate
-        return assess_gate(ev, criteria=getattr(self, "_criteria_results", []),
+        from .product_gate import findings
+        return findings(self) + assess_gate(ev, criteria=getattr(self, "_criteria_results", []),
                            tester_report=tester_report, review=review, failed_tasks=failed_tasks,
                            task_rows=self.store.tasks(self.run_id), scope=self._repair_scope(),
                            visual_findings=getattr(self, "_visual_findings", []), policy=self.cfg.review)
@@ -1239,7 +1359,7 @@ class Orchestrator:
     async def _deliver(self) -> None:
         await self._collect_evidence()  # manifest must exist before the PR is published
         issue = self.issue
-        if self.mode == "single":
+        if self.mode == "single" and self.shape != "solo":
             self.sm.transition(RunState.COMPLETED, "single-agent run finished (no independent review, so no PR is created)")
             return
         owner = issue.owner or (self.ref.owner if getattr(self, "ref", None) else None)
@@ -1796,15 +1916,15 @@ class Orchestrator:
             return mr2.ok
 
     def _exec_tools(self) -> list[str]:
-        return EXEC_TOOLS + (DEV_TOOLS + NAV_TOOLS if self.cfg.sandbox.dev_tools else [])
+        return EXEC_TOOLS + (DEV_TOOLS + NAV_TOOLS if self.cfg.sandbox.dev_tools else []) + research_tools(self.cfg)
 
     def _review_tools(self) -> list[str]:
         """Read-only tools for the reviewer: files plus outline/find_symbol/git_changes/git_history."""
-        return READ_TOOLS + NAV_READONLY
+        return READ_TOOLS + NAV_READONLY + research_tools(self.cfg)
 
     def _plan_tools(self) -> list[str]:
         """Read-only tools for the planner: files plus outline/find_symbol/git_changes/git_history."""
-        return READ_TOOLS + NAV_READONLY
+        return READ_TOOLS + NAV_READONLY + research_tools(self.cfg)
 
     def _check_cancel(self) -> None:
         if self._should_cancel():
@@ -1815,13 +1935,14 @@ class Orchestrator:
         if kind == "tool_result":
             from .execution import observe_tool
             if getattr(self, "execution", None):
-                observe_tool(self.execution, ctx, data or {})
+                observe_tool(self.execution, ctx, data or {}, agent=key)
             # Retain output in the transcript; progress telemetry contains hashes only.
             return
         self.log("agent", msg, task_key=key, role=role, data=data)
 
     async def _agent(self, role: str, key: str, system: str, user: str, tools: list[str],
-                     terminal: TerminalTool, ctx: ToolContext, transcript_suffix: str = "") -> AgentResult:
+                     terminal: TerminalTool, ctx: ToolContext, transcript_suffix: str = "",
+                     max_steps: int | None = None) -> AgentResult:
         rc = self.cfg.roles[role]
         name = f"{key}-{role}" + (f"-{transcript_suffix}" if transcript_suffix else "")
         use_pi = rc.runtime == "pi" and terminal.name == "finish" and ctx.sandbox is not None
@@ -1832,7 +1953,7 @@ class Orchestrator:
             system = system + "\n\nAdditional guidance for this role:\n" + extra
         spec = AgentSpec(
             role=role, task_key=key, system_prompt=system, user_prompt=user, tools=tools,
-            terminal=terminal, ctx=ctx, max_steps=rc.max_steps, timeout_s=rc.timeout_s,
+            terminal=terminal, ctx=ctx, max_steps=max_steps or rc.max_steps, timeout_s=rc.timeout_s,
             transcript_path=self.run_dir / "transcripts" / f"{name}.jsonl",
             should_cancel=self._should_cancel,
             on_event=lambda kind, msg, data: self._agent_event(kind, msg, data, key, role, ctx))

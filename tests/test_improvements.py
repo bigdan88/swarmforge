@@ -115,7 +115,7 @@ async def test_reviewed_workflow_runs_tester_and_reuses_its_mapping(cfg, tmp_pat
     orch = Orchestrator(cfg, Store(tmp_path / 'db'), mode='reviewed', echo=None)
     orch.run_id = 'reviewed'
     orch.store.create_run(orch.run_id)
-    orch.ws = SimpleNamespace(repo=tmp_path)
+    orch.ws = SimpleNamespace(repo=tmp_path, head=lambda path: 'abc1234')   # product_gate reads HEAD
     orch.artifacts = tmp_path / 'artifacts'
     orch.sandbox = object()
     orch.plan = SimpleNamespace(acceptance_criteria=[Criterion('AC1', 'the request')])
